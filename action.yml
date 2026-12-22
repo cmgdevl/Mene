@@ -1,30 +1,27 @@
-# Root action so workflows can write `uses: andrew1234-arch/mene@v1`. action/action.yml is the same
-# action for older `uses: andrew1234-arch/Mene/action@main` references.
-name: "Mene — hijacked npm package check"
-description: "Fails the build when package-lock.json contains a version that a quorum of trusted witnesses has flagged on Arkiv."
+# Root action so workflows can write `uses: cmgdevl/mene@v1`. action/action.yml is the same
+# action for older `uses: …/Mene/action@main` references.
+name: "Mene — malicious npm package check"
+description: "Fails the build when your lockfile contains a hijacked or malicious npm package."
 author: "Mene"
 branding:
   icon: "shield"
   color: "yellow"
 inputs:
   lockfile:
-    description: "Path to package-lock.json"
-    default: "package-lock.json"
-  issuers:
-    description: "Comma-separated trusted witness addresses (defaults to the Mene demo witnesses)"
+    description: "Path to the lockfile (default: the package-lock.json, pnpm-lock.yaml, yarn.lock or bun.lock in the working directory)"
     default: ""
-  threshold:
-    description: "How many witnesses must confirm (default: mene.config.json, else 2)"
+  ignore:
+    description: "Advisory ids, package names or name@version to accept, separated by commas or spaces"
     default: ""
-  min-severity:
-    description: "low | moderate | high | critical (default: mene.config.json, else low)"
+  config:
+    description: "Path to mene.config.json (default: ./mene.config.json if present)"
     default: ""
-  rpc-url:
-    description: "Arkiv RPC URL (default: Tiramisu)"
+  index-url:
+    description: "Where to download the malware index, if you host your own copy"
     default: ""
 outputs:
   matches:
-    description: "Number of poisoned packages found"
+    description: "Number of malicious packages found"
 runs:
   using: "node24"
   main: "action/dist/index.mjs"

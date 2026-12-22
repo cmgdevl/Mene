@@ -2,7 +2,7 @@
 import Base from "../layouts/Base.astro"
 const base = import.meta.env.BASE_URL.replace(/\/$/, "")
 ---
-<Base title="Page not found" description="This page doesn't exist. The advisories on Arkiv still do.">
+<Base title="Page not found" description="This page doesn't exist.">
   <script is:inline define:vars={{ base }}>
     // Pretty deep links on static hosting: /advisories/<id> and /packages/<name> resolve to the
     // query-string pages, so shared links and refreshes never 404.
@@ -17,10 +17,10 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, "")
   <section class="nf">
     <div class="wrap center">
       <h1>Page not found</h1>
-      <p class="lede">This page has moved or never existed. Unlike a warning on Arkiv, a web page can disappear.</p>
+      <p class="lede">This page has moved or never existed.</p>
       <div class="nf-cta">
         <a class="btn primary" href={`${base}/`}>Back to home</a>
-        <a class="btn" href={`${base}/advisories`}>See advisories</a>
+        <a class="btn" href={`${base}/check`}>Check a project</a>
       </div>
     </div>
     <p class="ghost-404" aria-hidden="true">404</p>

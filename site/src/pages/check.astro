@@ -3,11 +3,11 @@ import CheckPanel from "../components/CheckPanel.astro"
 import Base from "../layouts/Base.astro"
 const base = import.meta.env.BASE_URL.replace(/\/$/, "")
 ---
-<Base title="Is my project affected?" active="/check" description="Check a package-lock.json or a public GitHub repo for hijacked npm packages, privately, in your browser.">
+<Base title="Is my project affected?" active="/check" description="Check a package-lock.json, pnpm-lock.yaml, yarn.lock or bun.lock for malicious npm packages, privately, in your browser.">
   <section class="panel flat page-head">
     <div class="wrap center">
       <h1>Is my project affected?</h1>
-      <p class="lede">Drop your <code>package-lock.json</code> or paste a public GitHub repo. You get a list of hijacked packages and the exact versions to install instead.</p>
+      <p class="lede">Drop your lockfile or paste a public GitHub repo. You get a list of malicious packages and the commands that fix them.</p>
     </div>
   </section>
   <div class="wrap narrow">

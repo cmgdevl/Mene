@@ -1,139 +1,109 @@
 import semver from "semver"
-import { SEVERITIES, type Severity } from "./constants"
-import type { InstalledPackage } from "./lockfile"
-import { type OsvAdvisory, type OsvAffected, type OsvRange, recommendedOf, severityOf } from "./osv"
+import { type MalwareIndex, isWhollyMalicious, lookup } from "./index-format"
+import type { InstalledPackage, Lockfile, Manager } from "./lockfile"
 
-export interface Match {
-  advisoryId: string
-  advisoryKey: string
-  package: string
-  installed: string
-  path: string
-  severity: Severity
-  status: string
+export interface Match extends InstalledPackage {
+  advisories: string[]
+  /** Every version of the package is malicious: remove it rather than change version. */
+  removeEntirely: boolean
+  /** A published version that isn't flagged, once {@link addSafeVersions} has looked one up. */
   safeVersion?: string
-  summary: string
-}
-
-/** Whether `version` is affected by one OSV `affected` entry (exact versions list or SEMVER ranges). */
-export function isAffected(aff: OsvAffected, version: string): boolean {
-  if (aff.versions?.includes(version)) return true
-  if (!semver.valid(version)) return false
-  return (aff.ranges ?? []).some((r) => inRange(r, version))
-}
-
-/** Evaluates an OSV SEMVER range: sorted introduced/fixed/last_affected events. */
-export function inRange(range: OsvRange, version: string): boolean {
-  if (range.type !== "SEMVER" || !Array.isArray(range.events)) return false
-  const ok = (v: string | undefined) => v !== undefined && (v === "0" || semver.valid(v) !== null)
-  let affected = false
-  const events = [...range.events].sort((a, b) => {
-    const va = eventVersion(a)
-    const vb = eventVersion(b)
-    return semver.compare(va, vb)
-  })
-  for (const ev of events) {
-    if (ev.introduced !== undefined) {
-      if (!ok(ev.introduced)) continue
-      const v = ev.introduced === "0" ? "0.0.0" : ev.introduced
-      if (semver.gte(version, v)) affected = true
-    } else if (ev.fixed !== undefined) {
-      if (!ok(ev.fixed)) continue
-      if (semver.gte(version, ev.fixed)) affected = false
-    } else if (ev.last_affected !== undefined) {
-      if (!ok(ev.last_affected)) continue
-      if (semver.gt(version, ev.last_affected)) affected = false
-    }
-  }
-  return affected
-}
-
-function eventVersion(ev: { introduced?: string; fixed?: string; last_affected?: string }): string {
-  const v = ev.introduced ?? ev.fixed ?? ev.last_affected ?? "0.0.0"
-  return v === "0" ? "0.0.0" : (semver.valid(v) ?? "0.0.0")
-}
-
-export interface EnforcedAdvisory {
-  key: string
-  status: string
-  advisory: OsvAdvisory
 }
 
 /**
- * Matches installed packages against advisories that are enforced (ACTIVE or MISSING). Matching runs
- * entirely locally: no package name ever leaves the machine.
+ * Finds malicious packages in a lockfile. Runs entirely locally: no package name leaves the machine.
+ * `ignore` holds advisory ids, package names or `name@version` that the project has reviewed.
  */
-export function matchLockfile(
-  installed: InstalledPackage[],
-  advisories: EnforcedAdvisory[],
-  minSeverity: Severity = "low",
-): Match[] {
-  const min = SEVERITIES.indexOf(minSeverity)
-  const byName = new Map<string, InstalledPackage[]>()
-  for (const p of installed) {
-    const list = byName.get(p.name) ?? []
-    list.push(p)
-    byName.set(p.name, list)
-  }
+export function matchLockfile(lock: Lockfile, index: MalwareIndex, ignore: string[] = []): Match[] {
+  const skip = new Set(ignore)
   const out: Match[] = []
-  for (const { key, status, advisory } of advisories) {
-    const severity = severityOf(advisory)
-    if (SEVERITIES.indexOf(severity) < min) continue
-    if (advisory.withdrawn) continue
-    for (const aff of advisory.affected) {
-      for (const p of byName.get(aff.package.name) ?? []) {
-        if (!isAffected(aff, p.version)) continue
-        out.push({
-          advisoryId: advisory.id,
-          advisoryKey: key,
-          package: p.name,
-          installed: p.version,
-          path: p.path,
-          severity,
-          status,
-          safeVersion: recommendedOf(advisory, p.name),
-          summary: advisory.summary,
-        })
-      }
-    }
+  for (const p of lock.packages) {
+    if (skip.has(p.name) || skip.has(`${p.name}@${p.version}`)) continue
+    const advisories = lookup(index, p.name, p.version).filter((id) => !skip.has(id))
+    if (advisories.length) out.push({ ...p, advisories, removeEntirely: isWhollyMalicious(index, p.name) })
   }
   return out
 }
 
-export interface FixPlan {
-  /** `npm install a@1.0.0 b@2.0.0` for direct dependencies, or null if none. */
-  install: string | null
-  /** Entries for package.json "overrides" (transitive copies). */
-  overrides: Record<string, string>
-  /** Packages flagged with no known safe version. */
-  unresolved: string[]
+/**
+ * The version to move to: the highest clean release below the installed one, in the same major if
+ * possible (it predates the hijack and is the smallest change), else the highest clean release.
+ */
+export function pickSafeVersion(index: MalwareIndex, name: string, installed: string, published: string[]) {
+  const clean = published
+    .filter((v) => semver.valid(v) && !semver.prerelease(v) && !lookup(index, name, v).length)
+    .sort(semver.rcompare)
+  if (!semver.valid(installed)) return clean[0]
+  const older = clean.filter((v) => semver.lt(v, installed))
+  return older.find((v) => semver.major(v) === semver.major(installed)) ?? older[0] ?? clean[0]
 }
 
 /**
- * Turns matches into copy-pasteable remediation: direct deps get pinned, transitive ones overridden.
- * Pass the enforced advisories so a suggested safe version is never one another advisory flags.
+ * Looks up safe versions on the npm registry. Only the names of packages already known to be
+ * malicious are sent. A failed lookup leaves the match without a suggestion.
  */
-export function planFixes(matches: Match[], direct: Set<string> | null, advisories: EnforcedAdvisory[] = []): FixPlan {
-  const byPkg = new Map<string, Match[]>()
-  for (const m of matches) byPkg.set(m.package, [...(byPkg.get(m.package) ?? []), m])
-  const install: string[] = []
-  const overrides: Record<string, string> = {}
-  const unresolved: string[] = []
-  for (const [pkg, ms] of byPkg) {
-    const flagged = (v: string) =>
-      advisories.some((a) => a.advisory.affected.some((aff) => aff.package.name === pkg && isAffected(aff, v)))
-    const candidates = [...new Set(ms.map((m) => m.safeVersion).filter((v): v is string => !!v))]
-    const safe = candidates.find((v) => !flagged(v))
-    if (!safe) {
-      unresolved.push(pkg)
-      continue
-    }
-    const topMatched = ms.some((m) => m.path === `node_modules/${pkg}`)
-    const nested = ms.some((m) => m.path !== `node_modules/${pkg}`)
-    const isDirect = direct === null ? topMatched : direct.has(pkg)
-    if (topMatched) install.push(`${pkg}@${safe}`)
-    // npm rejects an override that conflicts with a direct dependency unless it is written "$name".
-    if (nested) overrides[pkg] = isDirect ? `$${pkg}` : safe
+export async function addSafeVersions(matches: Match[], index: MalwareIndex, get: typeof fetch = fetch) {
+  const names = [...new Set(matches.filter((m) => !m.removeEntirely).map((m) => m.name))]
+  await Promise.all(
+    names.map(async (name) => {
+      try {
+        const r = await get(`https://registry.npmjs.org/${name.replace("/", "%2f")}`, {
+          headers: { accept: "application/vnd.npm.install-v1+json" },
+          signal: AbortSignal.timeout(10_000),
+        })
+        if (!r.ok) return
+        const published = Object.keys(((await r.json()) as { versions?: object }).versions ?? {})
+        for (const m of matches) if (m.name === name) m.safeVersion = pickSafeVersion(index, name, m.version, published)
+      } catch {
+        // Offline or blocked: the match is still reported.
+      }
+    }),
+  )
+}
+
+export interface FixPlan {
+  /** Commands to run, in order. */
+  commands: string[]
+  /** package.json content that forces safe versions of nested copies. */
+  overrides?: Record<string, unknown>
+  /** Packages that have to go but that something else pulls in. */
+  removeParentsOf: string[]
+}
+
+const ADD: Record<Manager, string> = { npm: "npm install", pnpm: "pnpm add", yarn: "yarn add", bun: "bun add" }
+const REMOVE: Record<Manager, string> = {
+  npm: "npm uninstall",
+  pnpm: "pnpm remove",
+  yarn: "yarn remove",
+  bun: "bun remove",
+}
+export const WHY: Record<Manager, string> = { npm: "npm ls", pnpm: "pnpm why", yarn: "yarn why", bun: "bun why" }
+
+/** Turns matches into copy-pasteable steps for the project's package manager. */
+export function planFixes(matches: Match[], { manager, packages }: Lockfile): FixPlan {
+  const add = new Set<string>()
+  const remove = new Set<string>()
+  const parents = new Set<string>()
+  const force: Record<string, string> = {}
+  for (const m of matches) {
+    if (m.removeEntirely) (m.direct ? remove : parents).add(m.name)
+    else if (!m.safeVersion) continue
+    else if (m.direct) add.add(`${m.name}@${m.safeVersion}`)
+    else force[m.name] = m.safeVersion
   }
-  return { install: install.length ? `npm install ${install.join(" ")}` : null, overrides, unresolved }
+  // npm rejects an override that conflicts with a direct dependency unless it refers to it as "$name".
+  if (manager === "npm") for (const p of packages) if (p.direct && force[p.name]) force[p.name] = `$${p.name}`
+  const commands: string[] = []
+  if (remove.size) commands.push(`${REMOVE[manager]} ${[...remove].join(" ")}`)
+  if (add.size) commands.push(`${ADD[manager]} ${[...add].join(" ")}`)
+  const plan: FixPlan = { commands, removeParentsOf: [...parents] }
+  if (Object.keys(force).length) {
+    plan.overrides =
+      manager === "yarn"
+        ? { resolutions: force }
+        : manager === "pnpm"
+          ? { pnpm: { overrides: force } }
+          : { overrides: force }
+  }
+  return plan
 }

@@ -1,27 +1,27 @@
 {
   "name": "mene-check",
-  "version": "0.1.1",
-  "description": "Check package-lock.json for hijacked npm package versions confirmed by independent witnesses on Arkiv. Fails CI on a match.",
+  "version": "1.0.0",
+  "description": "Finds hijacked and malicious npm packages in package-lock.json, pnpm-lock.yaml, yarn.lock or bun.lock. Fails CI on a match.",
   "keywords": [
     "npm",
+    "pnpm",
+    "yarn",
+    "bun",
     "security",
     "supply-chain",
     "malware",
     "lockfile",
-    "package-lock",
     "ci",
-    "advisory",
-    "osv",
-    "arkiv"
+    "osv"
   ],
   "homepage": "https://getmene.vercel.app",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/andrew1234-arch/Mene.git",
+    "url": "git+https://github.com/cmgdevl/Mene.git",
     "directory": "packages/cli"
   },
   "bugs": {
-    "url": "https://github.com/andrew1234-arch/Mene/issues"
+    "url": "https://github.com/cmgdevl/Mene/issues"
   },
   "license": "MIT",
   "type": "module",
@@ -40,13 +40,11 @@
     "prepublishOnly": "cd ../.. && npm run build -w @mene/sdk && npm run build -w mene-check"
   },
   "dependencies": {
-    "@arkiv-network/sdk": "0.8.1",
     "commander": "^12.1.0",
-    "semver": "^7.6.3",
-    "viem": "^2.21.0"
+    "semver": "^7.8.6"
   },
   "devDependencies": {
-    "@mene/sdk": "0.1.0"
+    "@mene/sdk": "1.0.0"
   },
   "exports": {
     ".": {
