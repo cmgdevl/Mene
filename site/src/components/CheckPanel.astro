@@ -14,8 +14,8 @@ const { mode = "full" } = Astro.props
       <span class="drop-t"><strong>Drop your lockfile</strong> or <span class="linkish">choose a file</span><br /><span class="small muted">package-lock.json, pnpm-lock.yaml, yarn.lock or bun.lock</span></span>
     </label>
     <form class="url-row" id="url-form">
-      <label class="sr" for="repo-url">Public GitHub repository URL</label>
-      <input id="repo-url" name="repo" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="or paste a GitHub repo URL, e.g. github.com/owner/repo" />
+      <label class="sr" for="repo-url">Public GitHub repository or account URL</label>
+      <input id="repo-url" name="repo" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="or a GitHub repo or account, e.g. github.com/you" />
       <button class="btn primary" type="submit" id="url-go">Check</button>
     </form>
     <p class="privacy small muted">Files are read in your browser. Nothing is uploaded. If something is flagged, npm is asked for that package's safe versions. <span class="url-note">For a repo URL, GitHub sees the request; Mene doesn't.</span></p>
@@ -45,7 +45,7 @@ const { mode = "full" } = Astro.props
 </style>
 
 <script>
-  import { LOCKFILES, type Lockfile, LockfileError, type Match, WHY, addSafeVersions, matchLockfile, parseLockfile, planFixes } from "@mene/sdk"
+  import { GitHubError, LOCKFILES, type Lockfile, LockfileError, type Match, WHY, addSafeVersions, checkOwner, matchLockfile, parseLockfile, planFixes } from "@mene/sdk"
   import { advisoryUrl, copyText, esc, freshnessHtml, link, loadIndex, params, showError, toast } from "../scripts/mene"
 
   const root = document.querySelector<HTMLElement>(".checker")!
@@ -79,9 +79,55 @@ const { mode = "full" } = Astro.props
     return { urls: LOCKFILES.map((f) => `${base}/${rest ? `${rest}/` : ""}${f}`), label }
   }
 
+  /** The account in a github.com/name link, whose public repositories are all checked. */
+  function accountIn(text: string): string | undefined {
+    return text.trim().match(/^(?:https?:\/\/)?(?:www\.)?github\.com\/([a-z\d-]+)\/?(?:\?.*)?$/i)?.[1]
+  }
+
+  async function runAccount(account: string) {
+    input.hidden = true
+    out!.innerHTML = `<div class="result"><p class="skeleton" id="progress">Finding ${esc(account)}'s public repositories…</p></div>`
+    try {
+      const index = await loadIndex()
+      const r = await checkOwner(account, index, {
+        onProgress: (done, total) => {
+          document.getElementById("progress")!.textContent = `Checked ${done} of ${total} repositories…`
+        },
+      })
+      await addSafeVersions(r.affected.flatMap((a) => a.matches), index)
+      const n = (x: number, one: string, many: string) => `${x} ${x === 1 ? one : many}`
+      const repo = (name: string) => `<a href="${link("check", { repo: `github.com/${name}` })}">${esc(name)}</a>`
+      const bad = r.affected.length
+      // Clean means every repository was read; anything less is said in the headline.
+      const head = bad
+        ? `Malicious packages in ${n(bad, "repository", "repositories")}`
+        : !r.checked
+          ? r.failed.length ? "Mene couldn't check these repositories" : "No projects with a lockfile found"
+          : r.failed.length
+            ? `Nothing found, but ${n(r.failed.length, "repository", "repositories")} couldn't be checked`
+            : `No known malicious packages in ${n(r.checked, "project", "projects")}`
+      const rows = r.affected.flatMap((a) => [...new Map(a.matches.map((m) => [`${m.name}@${m.version}`, m])).values()].map((m) =>
+        `<tr><td>${repo(a.repository)}</td><td><code class="pkg">${esc(m.name)}</code> <code class="bad-v">${esc(m.version)}</code></td><td>${esc(advice(m))}</td></tr>`))
+      out!.innerHTML = `<div class="result ${bad ? "bad" : r.checked && !r.failed.length ? "good" : ""}">
+        <p class="result-head">${head}</p>
+        ${bad ? `<p>If any of these were ever installed, treat that machine's passwords, tokens and keys as stolen and replace them. Open a repository for the exact fix.</p>
+        <div class="table-wrap"><table class="hits-t"><thead><tr><th>Repository</th><th>Package</th><th>What to do</th></tr></thead><tbody>${rows.join("")}</tbody></table></div>` : ""}
+        <p class="muted">Looked at ${n(r.repositories, "public repository", "public repositories")} of ${esc(account)}${r.truncated ? ", the most recently updated ones" : ""}, and found a lockfile in ${r.checked}. Forks, private repositories and lockfiles in subfolders aren't included.</p>
+        ${r.failed.length ? `<details><summary>${n(r.failed.length, "repository", "repositories")} couldn't be checked</summary><ul>${r.failed.map((f) => `<li>${repo(f.repository)}: ${esc(f.why)}</li>`).join("")}</ul></details>` : ""}
+        ${freshnessHtml(index)}<div class="row-actions"><button class="btn" id="again">Check another</button></div>
+        <p>To check private projects, and whether any project <em>ever</em> had a malicious package, run <code>npx mene-check scan --history</code> in the folder you keep them in.</p>
+      </div>`
+      document.getElementById("again")!.addEventListener("click", reset)
+    } catch (e) {
+      if (e instanceof GitHubError) return errorBox("Couldn't check that account", e.message)
+      showError(out!, () => void runAccount(account))
+      input.hidden = false
+    }
+  }
+
   async function fetchLockfile(text: string): Promise<{ body: string; name: string }> {
     const c = rawCandidates(text)
-    if (!c) throw new UserError("That isn't a GitHub repository URL. Use github.com/owner/repo, or drop the file.")
+    if (!c) throw new UserError("That isn't a GitHub link. Use github.com/name or github.com/name/repo, or drop the file.")
     for (const u of c.urls) {
       let r: Response
       try {
@@ -144,6 +190,9 @@ const { mode = "full" } = Astro.props
     }
   }
 
+  const advice = (m: Match) =>
+    m.removeEntirely ? "Remove it: every version is malicious" : m.safeVersion ? `Use ${m.safeVersion}` : "Move to a version that isn't flagged"
+
   function render(name: string, lock: Lockfile, matches: Match[], index: { generated: string; advisories: number }) {
     const n = lock.packages.length
     const meta = freshnessHtml(index)
@@ -151,7 +200,6 @@ const { mode = "full" } = Astro.props
     const fix = planFixes(matches, lock)
     // One row per release, however many copies are installed.
     const rows = [...new Map(matches.map((m) => [`${m.name}@${m.version}`, m])).values()]
-    const todo = (m: Match) => (m.removeEntirely ? "Remove it: every version is malicious" : m.safeVersion ? `Use ${m.safeVersion}` : "Move to a version that isn't flagged")
     if (!matches.length) {
       out!.innerHTML = `<div class="result good"><p class="result-head">No known malicious packages among ${n.toLocaleString()}</p><p class="muted">${esc(name)}</p>${meta}${actions}
         <p>This checks the lockfile as it is now. To find out whether the project <em>ever</em> had a malicious package, run <code>npx mene-check history</code> in its folder.</p>
@@ -166,7 +214,7 @@ const { mode = "full" } = Astro.props
           <tbody>${rows.map((m) => `<tr>
               <td><code class="pkg">${esc(m.name)}</code></td>
               <td><code class="bad-v">${esc(m.version)}</code></td>
-              <td>${esc(todo(m))}</td>
+              <td>${esc(advice(m))}</td>
               <td>${m.advisories.map((id) => `<a href="${advisoryUrl(id)}" target="_blank" rel="noopener">${esc(id)}</a>`).join("<br>")}</td>
             </tr>`).join("")}</tbody>
         </table></div>
@@ -188,15 +236,20 @@ const { mode = "full" } = Astro.props
       toast("Report downloaded")
     })
     document.getElementById("copy-sum")?.addEventListener("click", (e) => {
-      const md = `**Mene: ${rows.length} malicious package(s) in ${name}**\n\n| Package | Installed | What to do | Advisory |\n|---|---|---|---|\n${rows.map((m) => `| ${m.name} | ${m.version} | ${todo(m)} | ${m.advisories.map(advisoryUrl).join(" ")} |`).join("\n")}`
+      const md = `**Mene: ${rows.length} malicious package(s) in ${name}**\n\n| Package | Installed | What to do | Advisory |\n|---|---|---|---|\n${rows.map((m) => `| ${m.name} | ${m.version} | ${advice(m)} | ${m.advisories.map(advisoryUrl).join(" ")} |`).join("\n")}`
       void copyText(md, e.currentTarget as HTMLElement)
     })
   }
 
   async function fromUrl(text: string) {
+    const account = accountIn(text)
     if (hero) {
-      if (!rawCandidates(text)) return toast("That isn't a GitHub repository URL. Use github.com/owner/repo.", "err")
+      if (!account && !rawCandidates(text)) return toast("That isn't a GitHub link. Use github.com/name or github.com/name/repo.", "err")
       return handOff({ repo: text.trim() })
+    }
+    if (account) {
+      history.replaceState(null, "", link("check", { repo: `github.com/${account}` }))
+      return runAccount(account)
     }
     input.hidden = true
     out!.innerHTML = `<div class="result"><p class="skeleton">Fetching the lockfile from GitHub…</p></div>`

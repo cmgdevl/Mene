@@ -7,7 +7,7 @@
 
 **Catch hijacked npm packages before they ship.** Mene checks your lockfile against more than 225,000 npm packages known to be malicious, tells you how to fix it, and fails your build in CI.
 
-**In your browser:** https://getmene.vercel.app/check/ (drop a lockfile or paste a GitHub repo; nothing is uploaded)
+**In your browser:** https://getmene.vercel.app/check/ (drop a lockfile, or paste a GitHub repo or a whole account; nothing is uploaded)
 
 **In your terminal:**
 ```bash
@@ -73,6 +73,9 @@ mene update                                                           # download
 | `index-url` | this repository's | Where to download the malware data, if you host a copy |
 
 It annotates the lockfile, writes the fixes to the job summary, and sets the output `matches`. Run it in its own job or before installing: most npm malware runs during install. A scheduled run catches packages that are reported after you merged them.
+
+## Alerts
+The [feed](https://getmene.vercel.app/feed.xml) announces hijacks of widely used packages. Follow it in any news reader, or in Slack with `/feed subscribe https://getmene.vercel.app/feed.xml`.
 
 ## Configuration
 An optional `mene.config.json` in your project:
