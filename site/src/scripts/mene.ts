@@ -15,7 +15,7 @@ const BASE = import.meta.env.BASE_URL.replace(/\/$/, "")
 // ------------------------------------------------------------------ data
 
 const FRESH_MS = 60 * 60 * 1000
-const CACHE = "mene-index-v1"
+const CACHE = "mene-index-v2"
 const SAVED_AT = "x-mene-saved-at"
 
 /** Cache Storage is missing or throws in private windows and on plain http; then every visit downloads. */

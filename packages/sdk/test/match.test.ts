@@ -1,16 +1,19 @@
 import { readFileSync } from "node:fs"
 import { describe, expect, it, vi } from "vitest"
-import type { MalwareIndex } from "../src/index-format"
+import { encodeIndex, parseIndex } from "../src/index-format"
 import { type InstalledPackage, type Manager, parseLockfile } from "../src/lockfile"
 import { addSafeVersions, matchLockfile, pickSafeVersion, planFixes } from "../src/match"
 
-const index: MalwareIndex = {
-  format: 1,
-  generated: "2026-12-22T00:00:00Z",
-  latest: "2026-12-22T00:00:00Z",
-  advisories: 3,
-  packages: { chalk: [["MAL-1", ["5.6.1"]]], debug: [["MAL-2", ["4.4.2"]]], evil: [["MAL-3"]] },
-}
+const index = parseIndex(
+  encodeIndex(
+    { generated: "2026-12-22T00:00:00Z", latest: "2026-12-22T00:00:00Z", advisories: 3 },
+    {
+      chalk: [{ id: "MAL-1", versions: ["5.6.1"] }],
+      debug: [{ id: "MAL-2", versions: ["4.4.2"] }],
+      evil: [{ id: "MAL-3" }],
+    },
+  ),
+)
 const example = (n: string) =>
   parseLockfile(readFileSync(new URL(`../../../examples/${n}/package-lock.json`, import.meta.url), "utf8"))
 const lock = (manager: Manager, ...packages: InstalledPackage[]) => ({ manager, packages })

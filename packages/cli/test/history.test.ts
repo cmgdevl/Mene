@@ -2,17 +2,16 @@ import { spawnSync } from "node:child_process"
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
-import type { MalwareIndex } from "@mene/sdk"
+import { encodeIndex, parseIndex } from "@mene/sdk"
 import { describe, expect, it } from "vitest"
 import { searchHistory } from "../src/history"
 
-const index: MalwareIndex = {
-  format: 1,
-  generated: "2026-12-22T00:00:00Z",
-  latest: "2026-12-22T00:00:00Z",
-  advisories: 2,
-  packages: { axios: [["MAL-1", ["1.14.1"]]], evil: [["MAL-2"]] },
-}
+const index = parseIndex(
+  encodeIndex(
+    { generated: "2026-12-22T00:00:00Z", latest: "2026-12-22T00:00:00Z", advisories: 2 },
+    { axios: [{ id: "MAL-1", versions: ["1.14.1"] }], evil: [{ id: "MAL-2" }] },
+  ),
+)
 const yarn = (...specs: string[]) =>
   `# yarn lockfile v1\n\n${specs.map((s) => `${s.split("@")[0]}@*:\n  version "${s.split("@")[1]}"\n`).join("\n")}`
 

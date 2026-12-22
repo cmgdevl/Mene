@@ -1,10 +1,11 @@
 #!/usr/bin/env node
-import { WHY, advisoryUrl, isWhollyMalicious, lookup, splitSpec } from "@mene/sdk"
+import { WHY, advisoryUrl, entriesFor, isWhollyMalicious, lookup, splitSpec } from "@mene/sdk"
 import { Command, CommanderError } from "commander"
 import { version } from "../package.json"
 import { advice, runCheck } from "./check"
 import { loadConfig } from "./config"
-import { type Change, searchHistory } from "./history"
+import { type Change, type Exposure, searchHistory } from "./history"
+import { scanFolder } from "./scan"
 import { cachePath, loadIndex } from "./store"
 
 // Exit codes: 0 clean, 1 malicious package found, 2 couldn't tell (bad usage, no index, no lockfile).
@@ -18,6 +19,16 @@ const program = new Command()
 const config = () => loadConfig(program.opts().config)
 const warn = (warnings: string[]) => {
   for (const w of warnings) console.error(`warning: ${w}`)
+}
+const ROTATE =
+  "Anyone who installed this project between those dates may have run the malware, and so may CI.\nTreat the passwords, tokens and keys on those machines as stolen, and replace them."
+const changeLine = (c: Change) => `${c.date.slice(0, 10)}  ${c.commit.slice(0, 9)}  ${c.author}`
+function printExposure(e: Exposure) {
+  console.log(`  ${e.name}@${e.version}  in ${e.lockfile}`)
+  for (const c of e.added) console.log(`    added    ${changeLine(c)}`)
+  for (const c of e.removed) console.log(`    removed  ${changeLine(c)}`)
+  if (e.current) console.log("    still there now: run `mene check` for the fix")
+  for (const id of e.advisories) console.log(`    ${advisoryUrl(id)}`)
 }
 const day = (iso: string) => `${iso.slice(0, 16).replace("T", " ")} UTC`
 
@@ -81,17 +92,50 @@ program
       return console.log("? nothing found, but part of the history couldn't be checked")
     }
     console.log(`✗ ${r.exposures.length} malicious release${r.exposures.length === 1 ? "" : "s"} in this history\n`)
-    const line = (c: Change) => `${c.date.slice(0, 10)}  ${c.commit.slice(0, 9)}  ${c.author}`
-    for (const e of r.exposures) {
-      console.log(`  ${e.name}@${e.version}  in ${e.lockfile}`)
-      for (const c of e.added) console.log(`    added    ${line(c)}`)
-      for (const c of e.removed) console.log(`    removed  ${line(c)}`)
-      if (e.current) console.log("    still there now: run `mene check` for the fix")
-      for (const id of e.advisories) console.log(`    ${advisoryUrl(id)}`)
-    }
+    for (const e of r.exposures) printExposure(e)
+    console.log(`\n${ROTATE}`)
+  })
+
+program
+  .command("scan [folder]")
+  .description("check every project under a folder, e.g. `mene scan ~/code --history`")
+  .option("--history", "search the Git history of each repository too")
+  .option("--json", "machine-readable output")
+  .option("--offline", "use only the saved index; make no requests")
+  .option("--no-registry", "don't ask the npm registry for safe versions of flagged packages")
+  .action(async (folder: string | undefined, o) => {
+    const cfg = config()
+    const { index, warnings } = await loadIndex(cfg.indexUrl, { offline: o.offline })
+    const r = await scanFolder(index, folder ?? ".", {
+      history: o.history,
+      registry: o.registry && !o.offline,
+      ignore: cfg.ignore,
+    })
+    const found = r.affected.length + (r.exposed?.length ?? 0)
+    process.exitCode = found ? 1 : r.problems.length ? 2 : 0
+    if (o.json) return console.log(JSON.stringify({ ...r, warnings, index: index.generated }, null, 2))
+    warn(warnings)
+    const n = (x: number, word: string, many = `${word}s`) => `${x.toLocaleString("en-US")} ${x === 1 ? word : many}`
     console.log(
-      "\nAnyone who installed this project between those dates may have run the malware, and so may CI.\nTreat the passwords, tokens and keys on those machines as stolen, and replace them.",
+      `Mene · ${n(r.lockfiles, "project")}, ${n(r.packages, "package")}${r.repositories === undefined ? "" : `, ${n(r.repositories, "repository", "repositories")} searched back to the start`}`,
     )
+    for (const p of r.problems) console.error(`couldn't check ${p}`)
+    if (r.affected.length) console.log(`\n✗ malicious now, in ${n(r.affected.length, "project")}\n`)
+    for (const a of r.affected) {
+      console.log(`  ${a.lockfile}`)
+      for (const m of a.matches) console.log(`    ${m.name}@${m.version}  → ${advice(m)}`)
+    }
+    if (r.affected.length) console.log("\nRun `mene check` in each of these for the exact fix.")
+    if (r.exposed?.length) console.log(`\n✗ in the history of ${n(r.exposed.length, "repository", "repositories")}\n`)
+    for (const e of r.exposed ?? []) {
+      console.log(e.repository)
+      for (const x of e.exposures) printExposure(x)
+      console.log("")
+    }
+    if (r.exposed?.length) console.log(ROTATE)
+    if (!found && !r.problems.length)
+      console.log(r.exposed ? "✓ no known malicious packages, now or in the past" : "✓ no known malicious packages")
+    else if (!found) console.log("? nothing found, but not everything could be checked")
   })
 
 program
@@ -102,8 +146,8 @@ program
     warn(warnings)
     for (const spec of specs) {
       const [name, v] = splitSpec(spec) ?? [spec]
-      const entries = Object.hasOwn(index.packages, name) ? index.packages[name]! : []
-      const ids = v ? lookup(index, name, v) : entries.map((e) => e[0])
+      const entries = entriesFor(index, name)
+      const ids = v ? lookup(index, name, v) : entries.map((e) => e.id)
       if (!ids.length) {
         console.log(`✓ ${spec}: no known malicious ${v ? "release" : "versions"}`)
         continue
@@ -111,7 +155,7 @@ program
       // Without a version, a package that was hijacked once but has clean releases isn't a failure.
       const bad = !!v || isWhollyMalicious(index, name)
       if (bad) process.exitCode = 1
-      const which = entries.flatMap((e) => e[1] ?? [])
+      const which = entries.flatMap((e) => e.versions ?? [])
       console.log(
         bad
           ? `✗ ${spec}: ${isWhollyMalicious(index, name) ? "malicious, every version" : "malicious release"}`

@@ -36,7 +36,7 @@ import Base from "../../layouts/Base.astro"
 </style>
 
 <script>
-  import { isWhollyMalicious, pickSafeVersion } from "@mene/sdk"
+  import { entriesFor, isWhollyMalicious, pickSafeVersion } from "@mene/sdk"
   import { advisoryUrl, esc, freshnessHtml, link, loadIndex, packageFromUrl, packageHref, showError } from "../../scripts/mene"
   const name = packageFromUrl()
   const out = document.getElementById("pk-out")!
@@ -75,18 +75,18 @@ import Base from "../../layouts/Base.astro"
       return showError(out, () => void show())
     }
     document.getElementById("fresh")!.innerHTML = freshnessHtml(index)
-    const entries = Object.hasOwn(index.packages, name) ? index.packages[name]! : []
+    const entries = entriesFor(index, name)
     if (!entries.length) {
       out.innerHTML = `<div class="verdict good"><h2>No known malicious releases of ${esc(name)}</h2><p class="muted">That means none are known, not that the package is safe or even exists. To check every dependency at once, <a href="${link("check")}">check your project</a>.</p></div>`
       return
     }
-    const ids = entries.map(([id]) => `<a href="${advisoryUrl(id)}" target="_blank" rel="noopener">${esc(id)}</a>`).join(", ")
+    const ids = entries.map(({ id }) => `<a href="${advisoryUrl(id)}" target="_blank" rel="noopener">${esc(id)}</a>`).join(", ")
     if (isWhollyMalicious(index, name)) {
       out.innerHTML = `<div class="verdict bad"><h2>${esc(name)} is malicious</h2><p>Every version is flagged. Don't install it; if you already have, treat that machine's passwords, tokens and keys as stolen.</p><p class="small">Advisory: ${ids}</p></div>`
       return
     }
-    const versions = [...new Set(entries.flatMap((e) => e[1] ?? []))]
-    const ranges = entries.flatMap((e) => e[2] ?? []).map(([a, b, c]) => `≥${a}${b ? ` <${b}` : ""}${c ? ` ≤${c}` : ""}`)
+    const versions = [...new Set(entries.flatMap((e) => e.versions ?? []))]
+    const ranges = entries.flatMap((e) => e.ranges ?? []).map(([a, b, c]) => `≥${a}${b ? ` <${b}` : ""}${c ? ` ≤${c}` : ""}`)
     const flagged = versions.length ? versions : ranges
     out.innerHTML = `<div class="verdict bad"><h2>${esc(name)} has had malicious releases</h2>
       <div class="vers">${flagged.map((v) => `<code class="bad">${esc(v)}</code>`).join("")}</div>

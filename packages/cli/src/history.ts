@@ -10,7 +10,7 @@ export interface Change {
 }
 
 /** One malicious release that a lockfile has contained. */
-interface Exposure {
+export interface Exposure {
   name: string
   version: string
   advisories: string[]

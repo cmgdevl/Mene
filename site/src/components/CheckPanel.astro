@@ -56,6 +56,11 @@ const { mode = "full" } = Astro.props
   const file = document.getElementById("file") as HTMLInputElement
   const urlForm = document.getElementById("url-form") as HTMLFormElement
   const urlInput = document.getElementById("repo-url") as HTMLInputElement
+  // Get the malware list while the visitor is still choosing a file: straight away on /check, and
+  // elsewhere once they reach for the panel.
+  const preload = () => void loadIndex().catch(() => {})
+  if (hero) for (const e of ["pointerenter", "focusin", "dragenter"]) root.addEventListener(e, preload, { once: true })
+  else preload()
   const HANDOFF = "mene:handoff"
 
   // ------------------------------------------------------------ GitHub URL → raw lockfile URLs
