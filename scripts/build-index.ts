@@ -24,6 +24,7 @@ import {
 
 const EXPORT = "https://osv-vulnerabilities.storage.googleapis.com/npm/all.zip"
 const OUT = "index-out"
+const SITE = "https://getmene.vercel.app"
 const RECENT = 300
 const NOTABLE = 40
 /**
@@ -126,6 +127,34 @@ recent.sort((a, b) => b.published.localeCompare(a.published))
 const notable = recent.filter((r) => POPULAR.has(r.package)).slice(0, NOTABLE)
 const feed: RecentFeed = { generated: index.generated, latest, advisories, notable, recent: recent.slice(0, RECENT) }
 writeFileSync(`${OUT}/recent.json`, JSON.stringify(feed))
+
+// An Atom feed of hijacked widely used packages, so people can be told about the next one.
+const xml = (s: string) => s.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`)
+const entries = notable.map((n) => {
+  const page = `${SITE}/packages/${n.package}`
+  return `  <entry>
+    <id>${xml(`${page}#${n.id}`)}</id>
+    <title>${xml(`${n.package} was hijacked: ${n.versions.join(", ")}`)}</title>
+    <link href="${xml(page)}"/>
+    <updated>${n.published}</updated>
+    <summary>${xml(`Malware was reported in ${n.package} ${n.versions.join(", ")}. Check whether your project is affected.`)}</summary>
+  </entry>`
+})
+writeFileSync(
+  `${OUT}/feed.xml`,
+  `<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <id>${SITE}/feed.xml</id>
+  <title>Mene: hijacked npm packages</title>
+  <subtitle>Malicious releases of widely used npm packages</subtitle>
+  <link href="${SITE}/"/>
+  <link rel="self" href="${SITE}/feed.xml"/>
+  <author><name>Mene</name></author>
+  <updated>${notable[0]?.published ?? latest}</updated>
+${entries.join("\n")}
+</feed>
+`,
+)
 console.log(
   `${advisories} advisories, ${Object.keys(packages).length} packages, newest ${latest}, ${(gz.length / 1e6).toFixed(1)} MB`,
 )

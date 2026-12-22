@@ -33,7 +33,7 @@ const toc = [
       <section id="privacy" class="q">
         <h2>What do you see about me?</h2>
         <p>Nothing. Mene has no server, accounts or analytics. Your lockfile is read on your own machine or CI runner, and compared with the full malware list there.</p>
-        <p>Three requests can leave your machine: one to GitHub for the malware list, which is the same for everyone; one to GitHub for the lockfile, if you paste a repository link; and, only when something is flagged, one to npm for that package's list of versions.</p>
+        <p>Mene contacts two other services. GitHub sends the malware list, which is the same for everyone, and, if you paste a GitHub link, the public files it points to. npm is asked for a package's list of versions, but only when that package is flagged.</p>
       </section>
 
       <section id="fixes" class="q">
