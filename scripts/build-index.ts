@@ -4,7 +4,7 @@
  *   npm run index                      # download the export, write index-out/
  *   npm run index -- path/to/all.zip   # use a local copy
  *
- * PREVIOUS=<index.json.gz> compares against the published index. The build fails, leaving the last
+ * PREVIOUS=<index.txt.gz> compares against the published index. The build fails, leaving the last
  * good index in place, rather than publish one that lost records or that flags a popular package outright.
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
@@ -14,10 +14,11 @@ import semver from "semver"
 import {
   type IndexEntry,
   type IndexRange,
-  type MalwareIndex,
   type RecentAdvisory,
   type RecentFeed,
+  encodeIndex,
   isWhollyMalicious,
+  parseIndex,
   readIndex,
 } from "../packages/sdk/src/index"
 
@@ -82,12 +83,12 @@ async function source(): Promise<Uint8Array> {
 const files = unzipSync(await source(), { filter: (f) => f.name.startsWith("MAL-") })
 const packages: Record<string, IndexEntry[]> = Object.create(null)
 const recent: RecentAdvisory[] = []
-const text = new TextDecoder()
+const utf8 = new TextDecoder()
 let latest = ""
 let advisories = 0
 
 for (const file of Object.keys(files).sort()) {
-  const r = JSON.parse(text.decode(files[file])) as OsvRecord
+  const r = JSON.parse(utf8.decode(files[file])) as OsvRecord
   if (r.withdrawn) continue
   if (r.modified > latest) latest = r.modified
   advisories++
@@ -98,7 +99,7 @@ for (const file of Object.keys(files).sort()) {
     const versions = a.versions ?? []
     const all = ranges.some(([from, fixed, last]) => from === "0" && fixed === null && last === null)
     if (!all && !ranges.length && !versions.length) continue
-    const entry: IndexEntry = all ? [r.id] : ranges.length ? [r.id, versions, ranges] : [r.id, versions]
+    const entry: IndexEntry = all ? { id: r.id } : { id: r.id, versions, ranges }
     packages[name] = [...(packages[name] ?? []), entry]
     // Specific versions only: the mark of a hijack, rather than a package that was always malware.
     if (!all && versions.length)
@@ -106,7 +107,8 @@ for (const file of Object.keys(files).sort()) {
   }
 }
 
-const index: MalwareIndex = { format: 1, generated: new Date().toISOString(), latest, advisories, packages }
+const text = encodeIndex({ generated: new Date().toISOString(), latest, advisories }, packages)
+const index = parseIndex(text)
 
 const wrong = [...POPULAR].filter((n) => isWhollyMalicious(index, n))
 if (wrong.length) throw new Error(`refusing to publish: every version of ${wrong.join(", ")} would be flagged`)
@@ -118,8 +120,8 @@ if (previous && existsSync(previous)) {
 } else if (advisories < 200_000) throw new Error(`refusing to publish: only ${advisories} advisories`)
 
 mkdirSync(OUT, { recursive: true })
-const gz = gzipSync(JSON.stringify(index), { level: 9 })
-writeFileSync(`${OUT}/index.json.gz`, gz)
+const gz = gzipSync(text, { level: 9 })
+writeFileSync(`${OUT}/index.txt.gz`, gz)
 recent.sort((a, b) => b.published.localeCompare(a.published))
 const notable = recent.filter((r) => POPULAR.has(r.package)).slice(0, NOTABLE)
 const feed: RecentFeed = { generated: index.generated, latest, advisories, notable, recent: recent.slice(0, RECENT) }

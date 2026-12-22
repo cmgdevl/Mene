@@ -2,24 +2,36 @@ import semver from "semver"
 
 /**
  * The malware index: every npm package version that OSV lists as malicious (the OpenSSF
- * malicious-packages records), squeezed into one JSON file so matching can run locally.
- * Built by scripts/build-index.ts and published on the repository's `data` branch.
+ * malicious-packages records) in one text file, so matching can run locally. Built by
+ * scripts/build-index.ts and published on the repository's `data` branch.
+ *
+ * The first line is the JSON header. Every other line is one package, sorted by name:
+ *
+ *     name <tab> 2025-46969=5.6.1,>=1.0.0<1.2.11 <tab> …
+ *
+ * Each entry is an advisory id without its "MAL-", then the versions and ranges it flags; without
+ * "=" it flags every version. Lookups are a binary search over the text. Parsing 226,000 records
+ * into objects froze phones for most of a second, and a project needs only a few of them.
  */
 export interface MalwareIndex {
-  format: 1
   /** When the index was built (ISO 8601). */
   generated: string
   /** The newest change in the source data (ISO 8601). */
   latest: string
   advisories: number
-  packages: Record<string, IndexEntry[]>
+  /** The package lines, each one between newlines. */
+  lines: string
 }
 
 /** `[introduced, fixed, lastAffected]`; the end bounds are null when open. */
 export type IndexRange = [string, string | null, string | null]
 
-/** `[id]` flags every version of the package; otherwise the listed versions and ranges only. */
-export type IndexEntry = [id: string] | [id: string, versions: string[], ranges?: IndexRange[]]
+export interface IndexEntry {
+  id: string
+  /** The releases flagged; both undefined when every version is. */
+  versions?: string[]
+  ranges?: IndexRange[]
+}
 
 export interface RecentAdvisory {
   id: string
@@ -47,26 +59,81 @@ export class IndexError extends Error {
 }
 
 const REPO_RAW = "https://raw.githubusercontent.com/cmgdevl/Mene/data"
-export const INDEX_URL = `${REPO_RAW}/index.json.gz`
+export const INDEX_URL = `${REPO_RAW}/index.txt.gz`
 export const RECENT_URL = `${REPO_RAW}/recent.json`
 
 /** Past this age the index is still used, but the caller warns: new malware may be missing from it. */
 export const STALE_AFTER_MS = 48 * 60 * 60 * 1000
 
-export function parseIndex(text: string): MalwareIndex {
-  let v: unknown
-  try {
-    v = JSON.parse(text)
-  } catch {
-    throw new IndexError("the malware index is not valid JSON")
+const FORMAT = 2
+
+export function encodeIndex(
+  meta: Pick<MalwareIndex, "generated" | "latest" | "advisories">,
+  packages: Record<string, IndexEntry[]>,
+): string {
+  const lines = Object.keys(packages)
+    .sort()
+    .map((name) => [name, ...packages[name]!.map(encodeEntry)].join("\t"))
+  return `${JSON.stringify({ format: FORMAT, ...meta })}\n${lines.join("\n")}\n`
+}
+
+function encodeEntry({ id, versions = [], ranges = [] }: IndexEntry): string {
+  const range = ([from, fixed, last]: IndexRange) =>
+    `>=${from}${fixed === null ? "" : `<${fixed}`}${last === null ? "" : `<=${last}`}`
+  const flagged = [...versions, ...ranges.map(range)]
+  return id.replace(/^MAL-/, "") + (flagged.length ? `=${flagged.join(",")}` : "")
+}
+
+function decodeEntry(text: string): IndexEntry {
+  const at = text.indexOf("=")
+  if (at === -1) return { id: `MAL-${text}` }
+  const versions: string[] = []
+  const ranges: IndexRange[] = []
+  for (const part of text.slice(at + 1).split(",")) {
+    const m = part.match(/^>=([^<]+)(?:<(?!=)([^<]+))?(?:<=(.+))?$/)
+    if (m) ranges.push([m[1]!, m[2] ?? null, m[3] ?? null])
+    else versions.push(part)
   }
-  const i = v as Partial<MalwareIndex> | null
-  if (!i || typeof i !== "object" || i.format !== 1) throw new IndexError("unknown malware index format; update Mene")
-  if (!i.packages || typeof i.packages !== "object" || Number.isNaN(Date.parse(i.generated ?? "")))
+  return { id: `MAL-${text.slice(0, at)}`, versions, ranges }
+}
+
+export function parseIndex(text: string): MalwareIndex {
+  const eol = text.indexOf("\n")
+  let head: Partial<MalwareIndex & { format: number }> | null
+  try {
+    head = JSON.parse(text.slice(0, eol))
+  } catch {
     throw new IndexError("the malware index is malformed")
-  // An empty index would make every project look clean.
-  if (!Object.keys(i.packages).length) throw new IndexError("the malware index is empty")
-  return i as MalwareIndex
+  }
+  if (head?.format !== FORMAT) throw new IndexError("unknown malware index format; update Mene")
+  const { generated = "", latest = "", advisories = 0 } = head
+  const lines = text.slice(eol)
+  // An empty or cut-off index would make projects look clean.
+  if (Number.isNaN(Date.parse(generated)) || lines.length < 3 || !lines.endsWith("\n"))
+    throw new IndexError("the malware index is malformed or incomplete")
+  return { generated, latest, advisories, lines }
+}
+
+/** What the index says about a package; empty when it isn't known to be malicious. */
+export function entriesFor({ lines }: MalwareIndex, name: string): IndexEntry[] {
+  // `lo` and `hi` always sit on newlines, with the line sought somewhere between them.
+  let lo = 0
+  let hi = lines.length - 1
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1
+    const start = lines.lastIndexOf("\n", mid)
+    const end = lines.indexOf("\n", start + 1)
+    const tab = lines.indexOf("\t", start)
+    const found = lines.slice(start + 1, tab)
+    if (found === name)
+      return lines
+        .slice(tab + 1, end)
+        .split("\t")
+        .map(decodeEntry)
+    if (found < name) lo = end
+    else hi = start
+  }
+  return []
 }
 
 /** Decompresses and parses the published index. Works in Node 20+ and in browsers. */
@@ -85,19 +152,19 @@ export async function readIndex(gz: Uint8Array | ArrayBuffer): Promise<MalwareIn
 export function lookup(index: MalwareIndex, name: string, version: string): string[] {
   // npm replaces removed malware with an empty "0.0.1-security" placeholder, which is harmless.
   if (/-security(\.\d+)?$/.test(version)) return []
-  const entries = Object.hasOwn(index.packages, name) ? index.packages[name]! : []
-  return entries.filter((e) => flags(e, version)).map((e) => e[0])
+  return entriesFor(index, name)
+    .filter((e) => flags(e, version))
+    .map((e) => e.id)
 }
 
 /** Whether an advisory flags every version of the package, so there is no safe version to move to. */
 export function isWhollyMalicious(index: MalwareIndex, name: string): boolean {
-  return Object.hasOwn(index.packages, name) && index.packages[name]!.some((e) => e.length === 1)
+  return entriesFor(index, name).some((e) => !e.versions)
 }
 
-function flags([, versions, ranges]: IndexEntry, version: string): boolean {
-  if (!versions) return true
-  if (versions.includes(version)) return true
-  if (!ranges || !semver.valid(version)) return false
+function flags({ versions, ranges = [] }: IndexEntry, version: string): boolean {
+  if (!versions || versions.includes(version)) return true
+  if (!semver.valid(version)) return false
   return ranges.some(
     ([from, fixed, last]) =>
       (from === "0" || semver.gte(version, from)) &&

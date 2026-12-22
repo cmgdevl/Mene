@@ -8,7 +8,7 @@ const FRESH_MS = 60 * 60 * 1000
 
 export function cachePath(): string {
   const dir = process.env.MENE_CACHE_DIR ?? join(process.env.XDG_CACHE_HOME ?? join(homedir(), ".cache"), "mene")
-  return join(dir, "index.json.gz")
+  return join(dir, "index.txt.gz")
 }
 
 export interface Loaded {

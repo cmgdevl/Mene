@@ -13,6 +13,8 @@ export default defineConfig({
   site,
   base,
   trailingSlash: "ignore",
+  // Fetches a page when its link is hovered or touched, so it opens at once when clicked.
+  prefetch: { prefetchAll: true },
   vite: {
     resolve: {
       alias: {

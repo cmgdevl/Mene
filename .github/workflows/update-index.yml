@@ -22,13 +22,13 @@ jobs:
       - run: npm ci
       - name: Build
         run: |
-          if git fetch --depth 1 origin data; then git show FETCH_HEAD:index.json.gz > previous.json.gz; export PREVIOUS=previous.json.gz; fi
+          if git fetch --depth 1 origin data && git show FETCH_HEAD:index.txt.gz > previous.gz; then export PREVIOUS=previous.gz; fi
           npm run index
       - name: Publish
         working-directory: index-out
         run: |
           git init -q -b data
-          git add index.json.gz recent.json
+          git add index.txt.gz recent.json
           git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -qm "Malware index $(date -u +%FT%TZ)"
           git -c "http.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)" push -qf "https://github.com/${GITHUB_REPOSITORY}.git" data
         env:

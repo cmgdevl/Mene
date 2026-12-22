@@ -1,6 +1,9 @@
 ---
 import Logo from "../components/Logo.astro"
 import { NPM, REPO } from "../config"
+import "@fontsource-variable/archivo/wdth.css"
+import "@fontsource-variable/inter"
+import "@fontsource-variable/jetbrains-mono"
 import "../styles/global.css"
 interface Props {
   title: string
@@ -38,9 +41,7 @@ const links = [
   <link rel="icon" href={`${base}/favicon.svg`} type="image/svg+xml" />
   <link rel="apple-touch-icon" href={`${base}/apple-touch-icon.png`} />
   <link rel="manifest" href={`${base}/site.webmanifest`} />
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@100..125,400..800&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet" />
+  <link rel="preconnect" href="https://raw.githubusercontent.com" crossorigin />
   <script is:inline>
     try { const t = localStorage.getItem("mene:theme"); if (t) document.documentElement.dataset.theme = t } catch {}
   </script>

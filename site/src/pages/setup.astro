@@ -53,6 +53,8 @@ jobs:
       <h3>Find out whether you were ever affected</h3>
       <p>This searches the Git history of every lockfile in the repository, and shows when a malicious package arrived, when it left, and who was working on it.</p>
       <div class="snip"><div class="snip-head"><code>terminal</code><button class="btn" data-copy-from="cli3">Copy</button></div><pre><code id="cli3">{`npx mene-check history`}</code></pre></div>
+      <p>Or check every project on your computer, past and present:</p>
+      <div class="snip"><div class="snip-head"><code>terminal</code><button class="btn" data-copy-from="cli4">Copy</button></div><pre><code id="cli4">{`npx mene-check scan ~/code --history`}</code></pre></div>
       <h3>Before you install something new</h3>
       <div class="snip"><div class="snip-head"><code>terminal</code><button class="btn" data-copy-from="cli2">Copy</button></div><pre><code id="cli2">{`npx mene-check package chalk@5.6.1 some-package`}</code></pre></div>
       <h3>Exit codes</h3>

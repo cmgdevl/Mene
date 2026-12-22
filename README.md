@@ -47,6 +47,7 @@ If the file can't be downloaded, Mene uses its saved copy. With no copy it exits
 ```
 mene check [--lockfile <path>] [--json] [--offline] [--no-registry]   # the default command
 mene history [--all] [--lockfile <path>] [--json] [--offline]          # search the Git history
+mene scan [folder] [--history] [--json] [--offline] [--no-registry]   # check every project under a folder
 mene package <name[@version]>...                                      # look up before installing
 mene update                                                           # download the latest data, e.g. to work offline
 ```
@@ -58,6 +59,8 @@ mene update                                                           # download
 | `2` | Couldn't check: no lockfile, no malware data, or bad options |
 
 `mene history` searches every version of every lockfile in the repository, and shows when each malicious release was added and removed, and by whom. `--all` includes every branch and tag. It exits 1 if it finds anything, even something long gone, and 2 if a shallow clone hides part of the history.
+
+`mene scan ~/code --history` does the same for every project you have, which answers "was I affected?" in one go. It also exits 2 if there was anything it couldn't read.
 
 `--offline` makes no requests at all. `--no-registry` skips the npm lookup for safe versions.
 

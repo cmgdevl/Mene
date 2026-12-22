@@ -2253,22 +2253,52 @@ var IndexError = class extends Error {
   }
 };
 var REPO_RAW = "https://raw.githubusercontent.com/cmgdevl/Mene/data";
-var INDEX_URL = `${REPO_RAW}/index.json.gz`;
+var INDEX_URL = `${REPO_RAW}/index.txt.gz`;
 var RECENT_URL = `${REPO_RAW}/recent.json`;
 var STALE_AFTER_MS = 48 * 60 * 60 * 1e3;
-function parseIndex(text) {
-  let v;
-  try {
-    v = JSON.parse(text);
-  } catch {
-    throw new IndexError("the malware index is not valid JSON");
+var FORMAT = 2;
+function decodeEntry(text) {
+  const at = text.indexOf("=");
+  if (at === -1) return { id: `MAL-${text}` };
+  const versions = [];
+  const ranges = [];
+  for (const part of text.slice(at + 1).split(",")) {
+    const m = part.match(/^>=([^<]+)(?:<(?!=)([^<]+))?(?:<=(.+))?$/);
+    if (m) ranges.push([m[1], m[2] ?? null, m[3] ?? null]);
+    else versions.push(part);
   }
-  const i = v;
-  if (!i || typeof i !== "object" || i.format !== 1) throw new IndexError("unknown malware index format; update Mene");
-  if (!i.packages || typeof i.packages !== "object" || Number.isNaN(Date.parse(i.generated ?? "")))
+  return { id: `MAL-${text.slice(0, at)}`, versions, ranges };
+}
+function parseIndex(text) {
+  const eol = text.indexOf("\n");
+  let head;
+  try {
+    head = JSON.parse(text.slice(0, eol));
+  } catch {
     throw new IndexError("the malware index is malformed");
-  if (!Object.keys(i.packages).length) throw new IndexError("the malware index is empty");
-  return i;
+  }
+  if (head?.format !== FORMAT) throw new IndexError("unknown malware index format; update Mene");
+  const { generated = "", latest = "", advisories = 0 } = head;
+  const lines = text.slice(eol);
+  if (Number.isNaN(Date.parse(generated)) || lines.length < 3 || !lines.endsWith("\n"))
+    throw new IndexError("the malware index is malformed or incomplete");
+  return { generated, latest, advisories, lines };
+}
+function entriesFor({ lines }, name) {
+  let lo = 0;
+  let hi = lines.length - 1;
+  while (lo < hi) {
+    const mid = lo + hi >> 1;
+    const start = lines.lastIndexOf("\n", mid);
+    const end = lines.indexOf("\n", start + 1);
+    const tab = lines.indexOf("	", start);
+    const found = lines.slice(start + 1, tab);
+    if (found === name)
+      return lines.slice(tab + 1, end).split("	").map(decodeEntry);
+    if (found < name) lo = end;
+    else hi = start;
+  }
+  return [];
 }
 async function readIndex(gz) {
   let text;
@@ -2282,16 +2312,14 @@ async function readIndex(gz) {
 }
 function lookup(index, name, version) {
   if (/-security(\.\d+)?$/.test(version)) return [];
-  const entries = Object.hasOwn(index.packages, name) ? index.packages[name] : [];
-  return entries.filter((e) => flags(e, version)).map((e) => e[0]);
+  return entriesFor(index, name).filter((e) => flags(e, version)).map((e) => e.id);
 }
 function isWhollyMalicious(index, name) {
-  return Object.hasOwn(index.packages, name) && index.packages[name].some((e) => e.length === 1);
+  return entriesFor(index, name).some((e) => !e.versions);
 }
-function flags([, versions, ranges], version) {
-  if (!versions) return true;
-  if (versions.includes(version)) return true;
-  if (!ranges || !import_semver.default.valid(version)) return false;
+function flags({ versions, ranges = [] }, version) {
+  if (!versions || versions.includes(version)) return true;
+  if (!import_semver.default.valid(version)) return false;
   return ranges.some(
     ([from, fixed, last]) => (from === "0" || import_semver.default.gte(version, from)) && (fixed === null || import_semver.default.lt(version, fixed)) && (last === null || import_semver.default.lte(version, last))
   );
@@ -2536,7 +2564,7 @@ import { dirname, join as join2 } from "path";
 var FRESH_MS = 60 * 60 * 1e3;
 function cachePath() {
   const dir = process.env.MENE_CACHE_DIR ?? join2(process.env.XDG_CACHE_HOME ?? join2(homedir(), ".cache"), "mene");
-  return join2(dir, "index.json.gz");
+  return join2(dir, "index.txt.gz");
 }
 async function loadIndex(url, opts = {}) {
   const warnings = [];
