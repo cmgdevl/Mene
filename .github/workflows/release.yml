@@ -1,0 +1,71 @@
+# Releases the version in packages/cli/package.json. Run it by hand from the Actions tab, on main.
+#
+# npm needs a one-time setup: on npmjs.com, open mene-check, Settings, Trusted Publisher, and add
+# this repository with the workflow file name release.yml. No npm token is stored anywhere.
+name: release
+on:
+  workflow_dispatch:
+concurrency: release
+permissions:
+  contents: read
+jobs:
+  check:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with: { node-version: 24, cache: npm }
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - name: Committed Action bundle matches its source
+        run: git diff --exit-code -- action/dist
+      - id: version
+        run: echo "version=$(node -p "require('./packages/cli/package.json').version")" >> "$GITHUB_OUTPUT"
+
+  # Moves the major tag (v1) that workflows use, so `uses: cmgdevl/mene@v1` gets this release.
+  action:
+    needs: check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with: { fetch-depth: 0 }
+      - name: Tag
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          if git rev-parse -q --verify "refs/tags/v$VERSION" > /dev/null; then
+            echo "v$VERSION is already tagged"
+          else
+            git tag "v$VERSION"
+            git push origin "v$VERSION"
+          fi
+          git tag -f "v${VERSION%%.*}" "v$VERSION"
+          git push -f origin "v${VERSION%%.*}"
+
+  npm:
+    needs: check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with: { node-version: 24, registry-url: "https://registry.npmjs.org" }
+      - run: npm ci
+      - name: Publish
+        env:
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          if [ -n "$(npm view "mene-check@$VERSION" version 2> /dev/null)" ]; then
+            echo "mene-check $VERSION is already on npm"
+          else
+            npm install -g npm@11
+            npm publish -w mene-check
+          fi

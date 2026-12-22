@@ -94,4 +94,6 @@ npm run site:dev
 npm run index         # build the malware data into index-out/ (downloads about 225 MB)
 ```
 
+To release: raise the version in `packages/cli/package.json`, `action/package.json` and `packages/sdk/package.json`, merge, then run the **release** workflow from the Actions tab. It publishes to npm and moves the `v1` tag.
+
 MIT licensed. The malware advisories come from OpenSSF malicious-packages, under Apache-2.0.
