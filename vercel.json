@@ -24,11 +24,12 @@
       "source": "/advisories/:id",
       "destination": "/advisories/?id=:id",
       "permanent": false
-    },
+    }
+  ],
+  "rewrites": [
     {
-      "source": "/packages/:name",
-      "destination": "/packages/?name=:name",
-      "permanent": false
+      "source": "/packages/(.+)",
+      "destination": "/packages/index.html"
     }
   ],
   "headers": [

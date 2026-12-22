@@ -37,8 +37,8 @@ import Base from "../../layouts/Base.astro"
 
 <script>
   import { isWhollyMalicious, pickSafeVersion } from "@mene/sdk"
-  import { advisoryUrl, esc, freshnessHtml, link, loadIndex, packageHref, params, showError } from "../../scripts/mene"
-  const name = (params().get("name") ?? "").trim()
+  import { advisoryUrl, esc, freshnessHtml, link, loadIndex, packageFromUrl, packageHref, showError } from "../../scripts/mene"
+  const name = packageFromUrl()
   const out = document.getElementById("pk-out")!
   const q = document.getElementById("pk-q") as HTMLInputElement
   q.value = name
@@ -91,6 +91,7 @@ import Base from "../../layouts/Base.astro"
     out.innerHTML = `<div class="verdict bad"><h2>${esc(name)} has had malicious releases</h2>
       <div class="vers">${flagged.map((v) => `<code class="bad">${esc(v)}</code>`).join("")}</div>
       <p>Other versions aren't flagged.<span id="pk-safe"></span></p>
+      <p>To find out whether a project ever used one, run <code>npx mene-check history</code> in its folder.</p>
       <p class="small">Advisory: ${ids}</p></div>`
     const safe = await safeVersion(index)
     if (safe) document.getElementById("pk-safe")!.innerHTML = ` The newest clean release is <code class="good">${esc(safe)}</code>.`

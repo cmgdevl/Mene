@@ -50,6 +50,9 @@ jobs:
     <section id="p-cli" role="tabpanel" aria-labelledby="t-cli" class="tabpanel" hidden>
       <p>Run it in any project folder. There's nothing to install: <code>npx</code> fetches <a href={NPM}><code>mene-check</code> from npm</a>.</p>
       <div class="snip"><div class="snip-head"><code>terminal</code><button class="btn" data-copy-from="cli1">Copy</button></div><pre><code id="cli1">{`npx mene-check`}</code></pre></div>
+      <h3>Find out whether you were ever affected</h3>
+      <p>This searches the Git history of every lockfile in the repository, and shows when a malicious package arrived, when it left, and who was working on it.</p>
+      <div class="snip"><div class="snip-head"><code>terminal</code><button class="btn" data-copy-from="cli3">Copy</button></div><pre><code id="cli3">{`npx mene-check history`}</code></pre></div>
       <h3>Before you install something new</h3>
       <div class="snip"><div class="snip-head"><code>terminal</code><button class="btn" data-copy-from="cli2">Copy</button></div><pre><code id="cli2">{`npx mene-check package chalk@5.6.1 some-package`}</code></pre></div>
       <h3>Exit codes</h3>
