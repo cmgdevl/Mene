@@ -9,6 +9,6 @@ coverage/
 site/.astro/
 *.log
 .DS_Store
-mirror-out/
+index-out/
 .vercel
 .env*

@@ -1,0 +1,35 @@
+# Rebuilds the malware index from OSV and publishes it on the `data` branch, which the CLI, the
+# Action and the site all read. The branch holds one commit: the current index, no history.
+name: update-index
+on:
+  schedule:
+    - cron: "17 */3 * * *"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ["scripts/build-index.ts", "packages/sdk/src/index-format.ts", ".github/workflows/update-index.yml"]
+permissions:
+  contents: write
+concurrency: update-index
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - name: Build
+        run: |
+          if git fetch --depth 1 origin data; then git show FETCH_HEAD:index.json.gz > previous.json.gz; export PREVIOUS=previous.json.gz; fi
+          npm run index
+      - name: Publish
+        working-directory: index-out
+        run: |
+          git init -q -b data
+          git add index.json.gz recent.json
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -qm "Malware index $(date -u +%FT%TZ)"
+          git -c "http.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)" push -qf "https://github.com/${GITHUB_REPOSITORY}.git" data
+        env:
+          GITHUB_TOKEN: ${{ github.token }}

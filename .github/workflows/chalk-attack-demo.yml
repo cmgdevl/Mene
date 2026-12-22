@@ -1,8 +1,10 @@
-# Demo: the Mene Action against a poisoned lockfile (must FAIL) and a clean one (must PASS).
-# The fixtures are scanned, never installed. Runs on demand, once the demo witnesses are seeded.
+# Runs the Action against a hijacked lockfile (must fail) and a clean one (must pass), using the
+# live malware data. The lockfiles are read, never installed.
 name: chalk-attack-demo
 on:
   workflow_dispatch:
+  schedule:
+    - cron: "41 7 * * *"
 jobs:
   scan:
     strategy:
@@ -17,11 +19,6 @@ jobs:
     name: mene · ${{ matrix.fixture }} (expect ${{ matrix.expect }})
     steps:
       - uses: actions/checkout@v5
-      - uses: actions/cache@v5
-        with:
-          path: ${{ runner.temp }}/mene-cache
-          key: mene-cache-${{ github.run_id }}-${{ matrix.fixture }}
-          restore-keys: mene-cache-
       - id: mene
         uses: ./action
         continue-on-error: true
@@ -31,5 +28,5 @@ jobs:
         run: |
           echo "Mene step: ${{ steps.mene.outcome }} (matches: ${{ steps.mene.outputs.matches }}), expected: ${{ matrix.expect }}"
           test "${{ steps.mene.outcome }}" = "${{ matrix.expect }}"
-          # A poisoned run must fail because of matches, not because Mene couldn't verify (exit 2).
+          # A poisoned run must fail because of matches, not because Mene couldn't check (exit 2).
           if [ "${{ matrix.expect }}" = "failure" ]; then test "${{ steps.mene.outputs.matches }}" -ge 1; fi

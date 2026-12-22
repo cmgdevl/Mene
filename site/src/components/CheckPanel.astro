@@ -9,16 +9,16 @@ const { mode = "full" } = Astro.props
 <section class:list={["checker", mode]} data-mode={mode} aria-label="Check a project">
   <div class="check-input" id="check-input">
     <label class="drop" id="drop">
-      <input type="file" id="file" accept=".json,application/json" class="sr" />
+      <input type="file" id="file" accept=".json,.yaml,.yml,.lock" class="sr" />
       <span class="drop-icon" aria-hidden="true">⇣</span>
-      <span class="drop-t"><strong>Drop <code>package-lock.json</code></strong> or <span class="linkish">choose a file</span></span>
+      <span class="drop-t"><strong>Drop your lockfile</strong> or <span class="linkish">choose a file</span><br /><span class="small muted">package-lock.json, pnpm-lock.yaml, yarn.lock or bun.lock</span></span>
     </label>
     <form class="url-row" id="url-form">
       <label class="sr" for="repo-url">Public GitHub repository URL</label>
       <input id="repo-url" name="repo" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="or paste a GitHub repo URL, e.g. github.com/owner/repo" />
       <button class="btn primary" type="submit" id="url-go">Check</button>
     </form>
-    <p class="privacy small muted">Files are read in your browser. Nothing is uploaded, and Mene never sends package names anywhere. <span class="url-note">For a repo URL, GitHub sees the request; Mene doesn't.</span></p>
+    <p class="privacy small muted">Files are read in your browser. Nothing is uploaded. If something is flagged, npm is asked for that package's safe versions. <span class="url-note">For a repo URL, GitHub sees the request; Mene doesn't.</span></p>
     <p class="small try"><a id="example" href="#">Try an example</a> <span class="muted">· a lockfile that installed the hijacked chalk 5.6.1</span></p>
   </div>
   {mode === "full" && <div id="check-out" aria-live="polite"></div>}
@@ -45,8 +45,8 @@ const { mode = "full" } = Astro.props
 </style>
 
 <script>
-  import { directDependencies, LockfileError, matchLockfile, parseLockfile, planFixes, type Match } from "@mene/sdk"
-  import { advisoryUrl, copyText, esc, isTest, link, loadWall, params, savedWall, sevBadge, showError, toast } from "../scripts/mene"
+  import { LOCKFILES, type Lockfile, LockfileError, type Match, WHY, addSafeVersions, matchLockfile, parseLockfile, planFixes } from "@mene/sdk"
+  import { advisoryUrl, copyText, esc, freshnessHtml, link, loadIndex, params, showError, toast } from "../scripts/mene"
 
   const root = document.querySelector<HTMLElement>(".checker")!
   const hero = root.dataset.mode === "hero"
@@ -59,19 +59,19 @@ const { mode = "full" } = Astro.props
   const HANDOFF = "mene:handoff"
 
   // ------------------------------------------------------------ GitHub URL → raw lockfile URLs
-  /** Candidate raw URLs for a pasted GitHub link: an exact file, or package-lock.json on main then master. */
+  /** Raw URLs to try for a pasted GitHub link: that exact file, or each lockfile name in the folder. */
   function rawCandidates(text: string): { urls: string[]; label: string } | undefined {
-    const t = text.trim().replace(/^https?:\/\//, "").replace(/\/+$/, "").replace(/\.git$/, "")
-    const raw = t.match(/^raw\.githubusercontent\.com\/([^/]+)\/([^/]+)\/(.+\.json)$/)
+    const t = text.trim().replace(/^https?:\/\//, "").replace(/[?#].*$/, "").replace(/\/+$/, "").replace(/\.git$/, "")
+    const isLock = (p: string) => (LOCKFILES as readonly string[]).includes(p.split("/").pop()!)
+    const raw = t.match(/^raw\.githubusercontent\.com\/([^/]+)\/([^/]+)\/.+$/)
     if (raw) return { urls: [`https://${t}`], label: `${raw[1]}/${raw[2]}` }
-    const m = t.match(/^(?:www\.)?github\.com\/([\w.-]+)\/([\w.-]+)(?:\/(tree|blob)\/([^/]+)(?:\/(.*))?)?$/)
+    const m = t.match(/^(?:www\.)?github\.com\/([\w.-]+)\/([\w.-]+)(?:\/(?:tree|blob)\/([^/]+)(?:\/(.*))?)?$/)
     if (!m) return undefined
-    const [, owner, repo, kind, branch, rest = ""] = m
-    const base = `https://raw.githubusercontent.com/${owner}/${repo}`
-    if (kind === "blob" && rest.endsWith(".json")) return { urls: [`${base}/${branch}/${rest}`], label: `${owner}/${repo}/${rest}` }
-    const sub = rest ? `${rest.replace(/\/package-lock\.json$/, "")}/` : ""
-    const branches = branch ? [branch] : ["main", "master"]
-    return { urls: branches.map((b) => `${base}/${b}/${sub}package-lock.json`), label: `${owner}/${repo}${branch ? `@${branch}` : ""}${sub ? `/${sub.slice(0, -1)}` : ""}` }
+    const [, owner, repo, branch = "HEAD", rest = ""] = m
+    const base = `https://raw.githubusercontent.com/${owner}/${repo}/${branch}`
+    const label = `${owner}/${repo}${rest ? `/${rest}` : ""}`
+    if (rest && isLock(rest)) return { urls: [`${base}/${rest}`], label }
+    return { urls: LOCKFILES.map((f) => `${base}/${rest ? `${rest}/` : ""}${f}`), label }
   }
 
   async function fetchLockfile(text: string): Promise<{ body: string; name: string }> {
@@ -86,8 +86,7 @@ const { mode = "full" } = Astro.props
       }
       if (r.ok) return { body: await r.text(), name: c.label }
     }
-    const where = c.urls.length > 1 ? "main or master" : "that address"
-    throw new UserError(`No package-lock.json found at ${where}. The repository may be private, use another branch, or keep the lockfile in a subfolder. Paste the exact file URL or drop the file.`)
+    throw new UserError("No lockfile found there. The repository may be private, not commit its lockfile, or keep it in a subfolder. Paste the folder or file URL, or drop the file.")
   }
   class UserError extends Error {}
 
@@ -106,9 +105,6 @@ const { mode = "full" } = Astro.props
   }
 
   // ------------------------------------------------------------ full mode: run and report
-  type Report = { name: string; packages: number; matches: Match[]; enforced: number; block: string; plan: ReturnType<typeof planFixes> }
-  let last: Report | undefined
-
   function errorBox(title: string, detail: string) {
     out!.innerHTML = `<div class="result bad" role="alert"><p class="result-head">${esc(title)}</p><p>${esc(detail)}</p><div class="row-actions"><button class="btn" id="again">Try again</button></div></div>`
     document.getElementById("again")!.addEventListener("click", reset)
@@ -124,80 +120,70 @@ const { mode = "full" } = Astro.props
 
   async function run(text: string, name: string) {
     if (hero) return handOff({ run: "file" }, { text, name })
-    let installed
+    let lock: Lockfile
     try {
-      installed = parseLockfile(text)
+      lock = parseLockfile(text)
     } catch (e) {
-      return errorBox("That isn't an npm lockfile", `${e instanceof LockfileError ? e.message : "The file couldn't be parsed"}. Mene reads package-lock.json (versions 1 to 3).`)
+      return errorBox("Mene can't read that file", e instanceof LockfileError ? e.message : "The file couldn't be parsed.")
     }
     input.hidden = true
-    out!.innerHTML = `<div class="result"><p class="skeleton">Reading ${installed.length.toLocaleString()} packages from ${esc(name)}…</p></div>`
-    let wall
+    out!.innerHTML = `<div class="result"><p class="skeleton">Checking ${lock.packages.length.toLocaleString()} packages from ${esc(name)}…</p></div>`
     try {
-      wall = await loadWall()
-    } catch (err) {
-      const saved = savedWall()
-      if (!saved) {
-        showError(out!, err, () => void run(text, name))
-        input.hidden = false
-        return
-      }
-      wall = saved
-      toast("Arkiv is unreachable: checked against saved advisories", "err")
+      const index = await loadIndex()
+      const matches = matchLockfile(lock, index)
+      await addSafeVersions(matches, index)
+      render(name, lock, matches, index)
+    } catch {
+      showError(out!, () => void run(text, name))
+      input.hidden = false
     }
-    const enforced = wall.statuses.filter((s) => s.enforced && s.advisory).map((s) => ({ key: s.key, status: s.label, advisory: s.advisory!.osv }))
-    const matches = matchLockfile(installed, enforced)
-    const plan = planFixes(matches, directDependencies(text), enforced)
-    last = { name, packages: installed.length, matches, enforced: enforced.length, block: wall.blockNumber, plan }
-    render(last, wall)
   }
 
-  function render(r: Report, wall: Awaited<ReturnType<typeof loadWall>>) {
-    const meta = `<p class="small muted">Checked ${r.packages.toLocaleString()} packages against ${r.enforced} active advisories, updated at block ${esc(r.block)}.</p>`
-    const actions = `<div class="row-actions"><button class="btn" id="copy-sum">Copy summary</button><button class="btn" id="dl">Download report</button><button class="btn" id="again">Check another project</button></div>`
-    if (!r.matches.length) {
-      out!.innerHTML = `<div class="result good"><p class="result-head">No known compromised versions in ${r.packages.toLocaleString()} packages</p><p class="muted">${esc(r.name)}</p>${meta}${actions}
-        <div class="next"><strong>Keep it that way.</strong> Add Mene to CI so a hijacked version can never ship. <a class="btn primary" href="${link("setup")}">Protect CI in 2 minutes</a></div></div>`
+  function render(name: string, lock: Lockfile, matches: Match[], index: { generated: string; advisories: number }) {
+    const n = lock.packages.length
+    const meta = freshnessHtml(index)
+    const actions = `<div class="row-actions">${matches.length ? `<button class="btn" id="copy-sum">Copy summary</button>` : ""}<button class="btn" id="dl">Download report</button><button class="btn" id="again">Check another project</button></div>`
+    const fix = planFixes(matches, lock)
+    // One row per release, however many copies are installed.
+    const rows = [...new Map(matches.map((m) => [`${m.name}@${m.version}`, m])).values()]
+    const todo = (m: Match) => (m.removeEntirely ? "Remove it: every version is malicious" : m.safeVersion ? `Use ${m.safeVersion}` : "Move to a version that isn't flagged")
+    if (!matches.length) {
+      out!.innerHTML = `<div class="result good"><p class="result-head">No known malicious packages among ${n.toLocaleString()}</p><p class="muted">${esc(name)}</p>${meta}${actions}
+        <div class="next"><strong>Keep it that way.</strong> Add Mene to CI so a malicious package can't slip in later. <a class="btn primary" href="${link("setup")}">Protect CI in 2 minutes</a></div></div>`
     } else {
-      const byPkg = new Map<string, Match[]>()
-      for (const m of r.matches) byPkg.set(`${m.package}@${m.installed}`, [...(byPkg.get(`${m.package}@${m.installed}`) ?? []), m])
-      const overridesJson = Object.keys(r.plan.overrides).length ? JSON.stringify({ overrides: r.plan.overrides }, null, 2) : ""
-      let n = 0
+      const cmd = (id: string, text: string) => `<div class="cmd block"><pre><code id="${id}">${esc(text)}</code></pre><button class="btn" data-copy-from="${id}">Copy</button></div>`
       out!.innerHTML = `<div class="result bad">
-        <p class="result-head">${byPkg.size} affected package${byPkg.size === 1 ? "" : "s"} in ${esc(r.name)}</p>
-        <p>These versions were hijacked. Don't ship this install; switch to the safe versions below.</p>
+        <p class="result-head">${rows.length} malicious package${rows.length === 1 ? "" : "s"} in ${esc(name)}</p>
+        <p>If any of these were ever installed, treat that machine's passwords, tokens and keys as stolen and replace them.</p>
         <div class="table-wrap"><table class="hits-t">
-          <thead><tr><th>Package</th><th>Installed</th><th>Advisory</th><th>Severity</th><th>What to do</th></tr></thead>
-          <tbody>${[...byPkg.values()].map((ms) => {
-            const m = ms[0]!
-            const id = `fix-${n++}`
-            const s = wall.statuses.find((x) => x.key === m.advisoryKey)
-            return `<tr>
-              <td><code class="pkg">${esc(m.package)}</code>${isTest(s?.advisory?.osv) ? ` <span class="src-tag">Test advisory</span>` : ""}</td>
-              <td><code class="bad-v">${esc(m.installed)}</code></td>
-              <td><a href="${advisoryUrl(m.advisoryKey, wall)}">${esc(m.advisoryId)}</a></td>
-              <td>${sevBadge(m.severity)}</td>
-              <td>${m.safeVersion ? `<div class="cmd"><code id="${id}">npm install ${esc(m.package)}@${esc(m.safeVersion)}</code><button class="btn" data-copy-from="${id}">Copy</button></div>` : `<span class="small">No safe version known: remove it or pin below the affected range.</span>`}</td>
-            </tr>`
-          }).join("")}</tbody>
+          <thead><tr><th>Package</th><th>Installed</th><th>What to do</th><th>Advisory</th></tr></thead>
+          <tbody>${rows.map((m) => `<tr>
+              <td><code class="pkg">${esc(m.name)}</code></td>
+              <td><code class="bad-v">${esc(m.version)}</code></td>
+              <td>${esc(todo(m))}</td>
+              <td>${m.advisories.map((id) => `<a href="${advisoryUrl(id)}" target="_blank" rel="noopener">${esc(id)}</a>`).join("<br>")}</td>
+            </tr>`).join("")}</tbody>
         </table></div>
-        ${overridesJson ? `<p class="small muted">Some of these are nested dependencies. To force the safe version everywhere, add this to <code>package.json</code> and run <code>npm install</code>:</p><div class="cmd block"><pre><code id="fix-overrides">${esc(overridesJson)}</code></pre><button class="btn" data-copy-from="fix-overrides">Copy</button></div>` : ""}
+        ${fix.commands.length ? `<p><strong>Run this</strong></p>${cmd("fix-cmd", fix.commands.join("\n"))}` : ""}
+        ${fix.overrides ? `<p><strong>${fix.commands.length ? "Then add" : "Add"} this to <code>package.json</code> and reinstall</strong>, to replace the copies other packages bring in:</p>${cmd("fix-overrides", JSON.stringify(fix.overrides, null, 2))}` : ""}
+        ${fix.removeParentsOf.length ? `<p><strong>Find what brings these in, and remove it</strong></p>${cmd("fix-why", fix.removeParentsOf.map((p) => `${WHY[lock.manager]} ${p}`).join("\n"))}` : ""}
         ${meta}${actions}
       </div>`
     }
     document.getElementById("again")!.addEventListener("click", reset)
     document.getElementById("dl")!.addEventListener("click", () => {
-      const blob = new Blob([JSON.stringify({ project: r.name, checkedAt: new Date().toISOString(), arkivBlock: r.block, quorum: `${wall.trust.threshold}/${wall.trust.issuers.length}`, packages: r.packages, affected: r.matches, fix: r.plan }, null, 2)], { type: "application/json" })
-      const a = Object.assign(document.createElement("a"), { href: URL.createObjectURL(blob), download: "mene-report.json" })
+      const report = { project: name, checkedAt: new Date().toISOString(), indexGenerated: index.generated, packages: n, matches, fix }
+      const a = Object.assign(document.createElement("a"), {
+        href: URL.createObjectURL(new Blob([JSON.stringify(report, null, 2)], { type: "application/json" })),
+        download: "mene-report.json",
+      })
       a.click()
       setTimeout(() => URL.revokeObjectURL(a.href), 60_000)
       toast("Report downloaded")
     })
-    document.getElementById("copy-sum")!.addEventListener("click", async (e) => {
-      const md = r.matches.length
-        ? `**Mene: ${new Set(r.matches.map((m) => m.package)).size} affected package(s) in ${r.name}**\n\n| Package | Installed | Advisory | Severity | Fix |\n|---|---|---|---|---|\n${[...new Map(r.matches.map((m) => [`${m.package}@${m.installed}`, m])).values()].map((m) => `| ${m.package} | ${m.installed} | ${m.advisoryId} | ${m.severity} | ${m.safeVersion ? `\`npm install ${m.package}@${m.safeVersion}\`` : "remove"} |`).join("\n")}\n\nChecked ${r.packages} packages against ${r.enforced} active advisories (Arkiv block ${r.block}).`
-        : `**Mene: no known compromised versions** in ${r.packages} packages (${r.name}). Checked against ${r.enforced} active advisories (Arkiv block ${r.block}).`
-      await copyText(md, e.currentTarget as HTMLElement)
+    document.getElementById("copy-sum")?.addEventListener("click", (e) => {
+      const md = `**Mene: ${rows.length} malicious package(s) in ${name}**\n\n| Package | Installed | What to do | Advisory |\n|---|---|---|---|\n${rows.map((m) => `| ${m.name} | ${m.version} | ${todo(m)} | ${m.advisories.map(advisoryUrl).join(" ")} |`).join("\n")}`
+      void copyText(md, e.currentTarget as HTMLElement)
     })
   }
 
@@ -207,7 +193,7 @@ const { mode = "full" } = Astro.props
       return handOff({ repo: text.trim() })
     }
     input.hidden = true
-    out!.innerHTML = `<div class="result"><p class="skeleton">Fetching package-lock.json from GitHub…</p></div>`
+    out!.innerHTML = `<div class="result"><p class="skeleton">Fetching the lockfile from GitHub…</p></div>`
     try {
       const { body, name } = await fetchLockfile(text)
       history.replaceState(null, "", link("check", { repo: text.trim() }))

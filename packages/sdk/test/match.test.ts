@@ -1,57 +1,87 @@
 import { readFileSync } from "node:fs"
-import { describe, expect, it } from "vitest"
-import { parseLockfile } from "../src/lockfile"
-import { inRange, matchLockfile } from "../src/match"
-import { parseOsv } from "../src/osv"
+import { describe, expect, it, vi } from "vitest"
+import type { MalwareIndex } from "../src/index-format"
+import { type InstalledPackage, type Manager, parseLockfile } from "../src/lockfile"
+import { addSafeVersions, matchLockfile, pickSafeVersion, planFixes } from "../src/match"
 
-const read = (p: string) => readFileSync(new URL(`../../../${p}`, import.meta.url), "utf8")
-const chalk = parseOsv(JSON.parse(read("packages/sdk/test/fixtures/chalk.osv.json")))
-const debug = parseOsv(JSON.parse(read("packages/sdk/test/fixtures/debug.osv.json")))
-const fake = parseOsv(JSON.parse(read("advisories/MENE-2026-0001-false-alarm.osv.json")))
-const enforced = [
-  { key: "0x01", status: "ACTIVE", advisory: chalk },
-  { key: "0x02", status: "ACTIVE", advisory: debug },
-]
+const index: MalwareIndex = {
+  format: 1,
+  generated: "2026-12-22T00:00:00Z",
+  latest: "2026-12-22T00:00:00Z",
+  advisories: 3,
+  packages: { chalk: [["MAL-1", ["5.6.1"]]], debug: [["MAL-2", ["4.4.2"]]], evil: [["MAL-3"]] },
+}
+const example = (n: string) =>
+  parseLockfile(readFileSync(new URL(`../../../examples/${n}/package-lock.json`, import.meta.url), "utf8"))
+const lock = (manager: Manager, ...packages: InstalledPackage[]) => ({ manager, packages })
+const pkg = (name: string, version: string, direct?: boolean, path = name): InstalledPackage => ({
+  name,
+  version,
+  path,
+  direct,
+})
 
 describe("matchLockfile", () => {
-  it("flags the chalk attack fixture", () => {
-    const m = matchLockfile(parseLockfile(read("examples/chalk-attack/package-lock.json")), enforced)
-    expect(m.map((x) => `${x.package}@${x.installed}`).sort()).toEqual(["chalk@5.6.1", "debug@4.4.2"])
-    expect(m.find((x) => x.package === "chalk")?.safeVersion).toBe("5.6.0")
+  it("flags the hijacked example and passes the clean one", () => {
+    const hits = matchLockfile(example("chalk-attack"), index)
+    expect(hits.map((m) => `${m.name}@${m.version}`).sort()).toEqual(["chalk@5.6.1", "debug@4.4.2"])
+    expect(matchLockfile(example("clean"), index)).toEqual([])
   })
-  it("passes the clean fixture", () => {
-    expect(matchLockfile(parseLockfile(read("examples/clean/package-lock.json")), enforced)).toEqual([])
-  })
-  it("respects min severity", () => {
-    const m = matchLockfile(
-      [{ name: "mene-demo-false-alarm", version: "1.0.1", path: "x" }],
-      [{ key: "0x03", status: "ACTIVE", advisory: fake }],
-      "high",
-    )
-    expect(m).toEqual([])
+  it("ignores by advisory, package or exact version", () => {
+    const l = lock("npm", pkg("chalk", "5.6.1"))
+    for (const i of ["MAL-1", "chalk", "chalk@5.6.1"]) expect(matchLockfile(l, index, [i])).toEqual([])
+    expect(matchLockfile(l, index, ["chalk@5.6.0", "MAL-2"])).toHaveLength(1)
   })
 })
 
-describe("OSV SEMVER ranges", () => {
-  const r = { type: "SEMVER" as const, events: [{ introduced: "1.0.0" }, { fixed: "1.0.3" }] }
+describe("safe versions", () => {
+  it("prefers the last clean release before the hijack, in the same major", () => {
+    expect(pickSafeVersion(index, "chalk", "5.6.1", ["4.1.2", "5.6.0", "5.6.1", "5.6.2", "6.0.0-beta"])).toBe("5.6.0")
+    expect(pickSafeVersion(index, "chalk", "5.6.1", ["4.1.2", "5.6.1", "5.6.2"])).toBe("4.1.2")
+    expect(pickSafeVersion(index, "chalk", "5.6.1", ["5.6.1", "5.6.2"])).toBe("5.6.2")
+    expect(pickSafeVersion(index, "chalk", "5.6.1", ["5.6.1"])).toBeUndefined()
+  })
+  it("asks the registry only about flagged packages, and survives it being down", async () => {
+    const matches = matchLockfile(lock("npm", pkg("chalk", "5.6.1"), pkg("evil", "1.0.0"), pkg("fine", "1.0.0")), index)
+    const get = vi.fn(async () => new Response(JSON.stringify({ versions: { "5.6.0": {}, "5.6.1": {} } })))
+    await addSafeVersions(matches, index, get as never)
+    expect(get.mock.calls.map((c) => (c as unknown[])[0])).toEqual(["https://registry.npmjs.org/chalk"])
+    expect(matches[0]!.safeVersion).toBe("5.6.0")
+
+    const offline = matchLockfile(lock("npm", pkg("chalk", "5.6.1")), index)
+    await addSafeVersions(offline, index, (() => Promise.reject(new Error("offline"))) as never)
+    expect(offline[0]!.safeVersion).toBeUndefined()
+  })
+})
+
+describe("planFixes", () => {
+  const plan = (l: ReturnType<typeof lock>) => {
+    const m = matchLockfile(l, index)
+    for (const x of m) if (!x.removeEntirely) x.safeVersion = x.name === "chalk" ? "5.6.0" : "4.4.1"
+    return planFixes(m, l)
+  }
+  it("installs direct dependencies, overrides nested ones, removes pure malware", () => {
+    expect(
+      plan(lock("npm", pkg("chalk", "5.6.1", true), pkg("debug", "4.4.2", false), pkg("evil", "1.0.0", true))),
+    ).toEqual({
+      commands: ["npm uninstall evil", "npm install chalk@5.6.0"],
+      overrides: { overrides: { debug: "4.4.1" } },
+      removeParentsOf: [],
+    })
+  })
+  it("refers to a direct dependency as $name, even when only the nested copy is flagged", () => {
+    const l = lock("npm", pkg("chalk", "5.6.0", true, "node_modules/chalk"), pkg("chalk", "5.6.1", false, "nested"))
+    expect(plan(l)).toMatchObject({ commands: [], overrides: { overrides: { chalk: "$chalk" } } })
+  })
   it.each([
-    ["0.9.9", false],
-    ["1.0.0", true],
-    ["1.0.2", true],
-    ["1.0.3", false],
-  ])("%s → %s", (v, want) => expect(inRange(r, v)).toBe(want))
-  it("handles introduced 0 and last_affected", () => {
-    const r2 = { type: "SEMVER" as const, events: [{ introduced: "0" }, { last_affected: "2.0.0" }] }
-    expect(inRange(r2, "2.0.0")).toBe(true)
-    expect(inRange(r2, "2.0.1")).toBe(false)
-  })
-})
-
-describe("parseOsv", () => {
-  it("rejects bad severity", () => {
-    expect(() => parseOsv({ ...chalk, database_specific: { mene: { severity: "meh" } } })).toThrow(/severity/)
-  })
-  it("rejects non-npm", () => {
-    expect(() => parseOsv({ ...chalk, affected: [{ package: { ecosystem: "PyPI", name: "x" } }] })).toThrow(/npm/)
+    ["pnpm", { pnpm: { overrides: { chalk: "5.6.0" } } }],
+    ["yarn", { resolutions: { chalk: "5.6.0" } }],
+    ["bun", { overrides: { chalk: "5.6.0" } }],
+  ] as const)("uses %s's own override field", (manager, overrides) => {
+    expect(plan(lock(manager, pkg("chalk", "5.6.1"), pkg("evil", "1.0.0")))).toEqual({
+      commands: [],
+      overrides,
+      removeParentsOf: ["evil"],
+    })
   })
 })

@@ -1,17 +1,17 @@
 ---
 import Base from "../../layouts/Base.astro"
 ---
-<Base title="Packages" description="Is this npm package or version safe? Every hijacked version Mene knows about, by package.">
+<Base title="Packages" description="Look up an npm package before you install it: every malicious release on record.">
   <section class="panel flat page-head">
     <div class="wrap center">
       <h1 id="pk-title">Is this package safe?</h1>
-      <p class="lede" id="pk-lede">Search a package to see every hijacked version on record and the safe version to install.</p>
+      <p class="lede" id="pk-lede">Look up any npm package to see whether it, or any release of it, is known to be malicious.</p>
       <form class="pk-search" id="pk-form" role="search">
         <label class="sr" for="pk-q">Package name</label>
-        <input id="pk-q" name="name" type="search" placeholder="e.g. debug" autocomplete="off" spellcheck="false" list="pkg-list" />
+        <input id="pk-q" name="name" type="search" placeholder="e.g. debug" autocomplete="off" spellcheck="false" />
         <button class="btn primary" type="submit">Search</button>
       </form>
-      <p class="small muted">Searching happens in your browser; the package name is never sent anywhere.</p>
+      <p class="small muted">The search happens in your browser. npm is only asked about packages that have been hijacked, to find a clean release.</p>
     </div>
   </section>
   <div class="wrap page-body">
@@ -33,13 +33,11 @@ import Base from "../../layouts/Base.astro"
   .vers code { padding: .15rem .5rem; border-radius: 8px; border: 1px solid var(--line); background: var(--bg-2); }
   .vers .bad { color: var(--red); text-decoration: line-through; }
   .vers .good { color: var(--ok); }
-  .az { columns: 4 12rem; list-style: none; padding: 0; margin: 0; }
-  .az li { padding: .2rem 0; }
 </style>
 
 <script>
-  import { recommendedOf } from "@mene/sdk"
-  import { advRow, affectedText, errorHtml, esc, freshnessHtml, link, packageHref, params, publishedAt, watchWall } from "../../scripts/mene"
+  import { isWhollyMalicious, pickSafeVersion } from "@mene/sdk"
+  import { advisoryUrl, esc, freshnessHtml, link, loadIndex, packageHref, params, showError } from "../../scripts/mene"
   const name = (params().get("name") ?? "").trim()
   const out = document.getElementById("pk-out")!
   const q = document.getElementById("pk-q") as HTMLInputElement
@@ -51,41 +49,51 @@ import Base from "../../layouts/Base.astro"
   })
   if (name) {
     document.getElementById("pk-title")!.textContent = name
-    document.getElementById("pk-lede")!.textContent = `Hijacked versions of ${name} on record, and what to install instead.`
     document.title = `${name} · Mene`
   }
 
-  watchWall(
-    (w, f) => {
-      document.getElementById("fresh")!.innerHTML = freshnessHtml(w, f)
-      if (!name) {
-        // Index: every package with an advisory, A–Z.
-        const pkgs = new Map<string, number>()
-        for (const s of w.statuses) for (const a of s.advisory?.osv.affected ?? []) if (s.status !== "WITHDRAWN") pkgs.set(a.package.name, (pkgs.get(a.package.name) ?? 0) + 1)
-        out.innerHTML = pkgs.size
-          ? `<h2>Packages with hijacked versions</h2><ul class="az">${[...pkgs].sort(([a], [b]) => a.localeCompare(b)).map(([n, c]) => `<li><a href="${packageHref(n)}"><code>${esc(n)}</code></a> <span class="muted small">${c}</span></li>`).join("")}</ul>`
-          : `<div class="empty"><p><strong>No packages have confirmed advisories yet.</strong></p></div>`
-        return
-      }
-      const lc = name.toLowerCase()
-      const hits = w.statuses
-        .filter((s) => s.advisory?.osv.affected.some((a) => a.package.name.toLowerCase() === lc))
-        .sort((a, b) => publishedAt(b) - publishedAt(a))
-      const blocking = hits.filter((s) => s.enforced)
-      const bad = [...new Set(blocking.flatMap((s) => s.advisory!.osv.affected.filter((a) => a.package.name.toLowerCase() === lc).map((a) => affectedText(a as never))))]
-      const safe = blocking.map((s) => recommendedOf(s.advisory!.osv, name)).find(Boolean)
-      const block = `<p class="small muted">Last checked at block ${esc(w.blockNumber)}.</p>`
-      const verdict = blocking.length
-        ? `<div class="verdict bad"><h2>${blocking.length === 1 ? "A hijacked version" : `${blocking.length} hijacked releases`} of ${esc(name)}</h2>
-            <div class="vers">${bad.map((v) => `<code class="bad">${esc(v)}</code>`).join("")}</div>
-            ${safe ? `<p>Safe version to install: <code class="good">${esc(safe)}</code></p><div class="cmd"><pre><code id="pk-fix">npm install ${esc(name)}@${esc(safe)}</code></pre><button class="btn" data-copy-from="pk-fix">Copy</button></div>` : ""}
-            ${block}</div>`
-        : `<div class="verdict good"><h2>No known compromised versions of ${esc(name)}.</h2>${hits.length ? `<p class="muted">There ${hits.length === 1 ? "is an advisory" : "are advisories"} below, but none is confirmed and in force.</p>` : `<p class="muted">Your witnesses haven't confirmed any advisory for this package. To check every dependency at once, <a href="${link("check")}">check your project</a>.</p>`}${block}</div>`
-      out.innerHTML = verdict + (hits.length ? `<h2>All advisories for ${esc(name)}</h2><ul class="adv-list">${hits.map((s) => advRow(s)).join("")}</ul>` : "")
-    },
-    (err, retry) => {
-      out.innerHTML = errorHtml(err)
-      out.querySelector("[data-retry]")?.addEventListener("click", retry)
-    },
-  )
+  /** The newest clean release, asked of npm only for packages that have been hijacked. */
+  async function safeVersion(index: Awaited<ReturnType<typeof loadIndex>>) {
+    try {
+      const r = await fetch(`https://registry.npmjs.org/${name.replace("/", "%2f")}`, { headers: { accept: "application/vnd.npm.install-v1+json" } })
+      const published = Object.keys((await r.json()).versions ?? {})
+      return pickSafeVersion(index, name, "", published)
+    } catch {
+      return undefined
+    }
+  }
+
+  async function show() {
+    if (!name) {
+      out.innerHTML = ""
+      return
+    }
+    let index
+    try {
+      index = await loadIndex()
+    } catch {
+      return showError(out, () => void show())
+    }
+    document.getElementById("fresh")!.innerHTML = freshnessHtml(index)
+    const entries = Object.hasOwn(index.packages, name) ? index.packages[name]! : []
+    if (!entries.length) {
+      out.innerHTML = `<div class="verdict good"><h2>No known malicious releases of ${esc(name)}</h2><p class="muted">That means none are known, not that the package is safe or even exists. To check every dependency at once, <a href="${link("check")}">check your project</a>.</p></div>`
+      return
+    }
+    const ids = entries.map(([id]) => `<a href="${advisoryUrl(id)}" target="_blank" rel="noopener">${esc(id)}</a>`).join(", ")
+    if (isWhollyMalicious(index, name)) {
+      out.innerHTML = `<div class="verdict bad"><h2>${esc(name)} is malicious</h2><p>Every version is flagged. Don't install it; if you already have, treat that machine's passwords, tokens and keys as stolen.</p><p class="small">Advisory: ${ids}</p></div>`
+      return
+    }
+    const versions = [...new Set(entries.flatMap((e) => e[1] ?? []))]
+    const ranges = entries.flatMap((e) => e[2] ?? []).map(([a, b, c]) => `≥${a}${b ? ` <${b}` : ""}${c ? ` ≤${c}` : ""}`)
+    const flagged = versions.length ? versions : ranges
+    out.innerHTML = `<div class="verdict bad"><h2>${esc(name)} has had malicious releases</h2>
+      <div class="vers">${flagged.map((v) => `<code class="bad">${esc(v)}</code>`).join("")}</div>
+      <p>Other versions aren't flagged.<span id="pk-safe"></span></p>
+      <p class="small">Advisory: ${ids}</p></div>`
+    const safe = await safeVersion(index)
+    if (safe) document.getElementById("pk-safe")!.innerHTML = ` The newest clean release is <code class="good">${esc(safe)}</code>.`
+  }
+  void show()
 </script>

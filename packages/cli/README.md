@@ -1,27 +1,20 @@
 # mene-check
 
-**Warnings that can't be erased.** `mene-check` tells you if your project uses a hijacked npm package version, and fails CI when it does.
+Finds hijacked and malicious npm packages in your lockfile, and tells you how to fix them.
 
 ```bash
-npx mene-check check            # reads ./package-lock.json
+npx mene-check                          # check the lockfile in this folder
+npx mene-check package chalk@5.6.1      # look something up before installing it
 ```
+
+It reads `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock` and `bun.lock`, and compares every version with all of the npm malware advisories in [OpenSSF malicious-packages](https://github.com/ossf/malicious-packages). The comparison runs on your machine; your package list is never sent anywhere.
 
 | Exit code | Meaning |
 |---|---|
-| `0` | Clean: no confirmed advisory matches the lockfile |
-| `1` | Hijacked packages found; each is listed with the safe version |
-| `2` | Couldn't verify (network down and nothing saved): fails closed |
+| `0` | No known malicious packages |
+| `1` | Malicious packages found, each listed with what to do |
+| `2` | Couldn't check: no lockfile, no malware data, or bad options |
 
-Options: `--lockfile <path>`, `--min-severity low|moderate|high|critical`, `--json`, `--offline`.
-
-Advisories are confirmed by independent witnesses (2 of 3 by default) and stored on [Arkiv](https://arkiv.network), where no one can edit or delete them. Matching runs on your machine; your package list is never sent anywhere. Choose your own witnesses with a `mene.config.json` in the project:
-
-```json
-{ "issuers": ["0x…", "0x…", "0x…"], "threshold": 2, "minSeverity": "low" }
-```
-
-- Check a project in the browser, browse advisories and set up CI: see the web app at https://getmene.vercel.app
-- GitHub Action: `uses: andrew1234-arch/mene@v1`
-- Source, trust model and threat model: https://github.com/andrew1234-arch/Mene
+Check in the browser at https://getmene.vercel.app, or in CI with the GitHub Action `cmgdevl/mene@v1`. All options are in the [README](https://github.com/cmgdevl/Mene#command-line).
 
 MIT licensed.

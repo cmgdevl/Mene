@@ -1,241 +1,101 @@
 #!/usr/bin/env node
-import { readFileSync } from "node:fs"
-import {
-  BURN_ADDRESS,
-  attest,
-  attestationQuery,
-  explorer,
-  keepalive,
-  normalizeSeverity,
-  publicClient,
-  publishAdvisory,
-  readAdvisory,
-  readLive,
-  resolveStatus,
-  walletClient,
-} from "@mene/sdk"
-import { Command, InvalidArgumentError, Option } from "commander"
-import { loadStatuses, matchTable, runCheck } from "./check"
-import { cachePath, loadConfig, loadState } from "./config"
+import { WHY, advisoryUrl, isWhollyMalicious, lookup, splitSpec } from "@mene/sdk"
+import { Command, CommanderError } from "commander"
+import { version } from "../package.json"
+import { advice, runCheck } from "./check"
+import { loadConfig } from "./config"
+import { cachePath, loadIndex } from "./store"
 
+// Exit codes: 0 clean, 1 malicious package found, 2 couldn't tell (bad usage, no index, no lockfile).
 const program = new Command()
-program
   .name("mene")
-  .description("Warnings that can't be erased: check package-lock.json for hijacked npm packages.")
-  .version("0.1.1")
+  .description("Finds hijacked and malicious npm packages in your lockfile. Matching runs on your machine.")
+  .version(version)
   .option("--config <path>", "path to mene.config.json")
+  .exitOverride()
 
-const json = (v: unknown) => JSON.stringify(v, (_k, x) => (typeof x === "bigint" ? x.toString() : x), 2)
-
-function requireKey(name: string): string {
-  const k = process.env[name]
-  if (!k) {
-    console.error(`error: set ${name} to a testnet private key (never commit it)`)
-    process.exit(2)
-  }
-  return k
+const config = () => loadConfig(program.opts().config)
+const warn = (warnings: string[]) => {
+  for (const w of warnings) console.error(`warning: ${w}`)
 }
-
-const short = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`
+const day = (iso: string) => `${iso.slice(0, 16).replace("T", " ")} UTC`
 
 program
-  .command("check")
-  .description("match a package-lock.json against ACTIVE/MISSING advisories (exit 1 on a match)")
-  .option("--lockfile <path>", "lockfile to scan", "package-lock.json")
-  .addOption(
-    new Option("--min-severity <level>", "lowest severity that fails: low, moderate, high or critical").argParser(
-      (v) => {
-        const s = normalizeSeverity(v)
-        if (!s) throw new InvalidArgumentError("use low, moderate, high or critical")
-        return s
-      },
-    ),
-  )
+  .command("check", { isDefault: true })
+  .description("check a lockfile: package-lock.json, pnpm-lock.yaml, yarn.lock or bun.lock (exit 1 on a match)")
+  .option("--lockfile <path>", "lockfile to scan (default: the one in this directory)")
   .option("--json", "machine-readable output")
-  .option("--offline", "use only the local cache")
+  .option("--offline", "use only the saved index; make no requests")
+  .option("--no-registry", "don't ask the npm registry for safe versions of flagged packages")
   .action(async (o) => {
-    try {
-      const cfg = loadConfig(program.opts().config)
-      const r = await runCheck(cfg, o.lockfile, { offline: o.offline, minSeverity: o.minSeverity })
-      if (o.json) console.log(json(r))
-      else {
-        for (const w of r.warnings) console.error(`warning: ${w}`)
-        const active = r.statuses.filter((s) => s.enforced).length
-        console.log(
-          `Mene · ${r.statuses.length} advisories (${active} enforced) · source: ${r.source}${r.blockNumber ? ` @ block ${r.blockNumber}` : ""} · quorum ${cfg.threshold}/${cfg.issuers.length}`,
-        )
-        if (r.matches.length === 0) console.log("✓ clean — no enforced advisory matches this lockfile")
-        else {
-          console.log(`✗ ${r.matches.length} hijacked package(s):\n`)
-          for (const m of r.matches) {
-            console.log(`  ${m.package}@${m.installed}  [${m.severity}] ${m.advisoryId} (${m.status})`)
-            console.log(`    at ${m.path}${m.safeVersion ? `  → use ${m.safeVersion}` : ""}`)
-            console.log(`    ${m.summary}`)
-          }
-        }
-      }
-      process.exit(r.matches.length > 0 ? 1 : 0)
-    } catch (err) {
-      console.error(`error: ${(err as Error).message}`)
-      process.exit(2)
+    const r = await runCheck(config(), { lockfile: o.lockfile, offline: o.offline, noRegistry: !o.registry })
+    process.exitCode = r.matches.length ? 1 : 0
+    if (o.json) return console.log(JSON.stringify(r, null, 2))
+    warn(r.warnings)
+    console.log(
+      `Mene · ${r.lockfile}: ${r.scanned} packages against ${r.index.advisories.toLocaleString("en-US")} malware advisories (${day(r.index.generated)})`,
+    )
+    if (!r.matches.length) return console.log("✓ no known malicious packages")
+    console.log(`✗ ${r.matches.length} malicious package${r.matches.length === 1 ? "" : "s"}\n`)
+    for (const m of r.matches) {
+      console.log(`  ${m.name}@${m.version}  → ${advice(m)}`)
+      if (m.path !== m.name) console.log(`    at ${m.path}`)
+      for (const id of m.advisories) console.log(`    ${advisoryUrl(id)}`)
     }
+    const { commands, overrides, removeParentsOf } = r.fix
+    if (commands.length || overrides || removeParentsOf.length) console.log("\nTo fix:")
+    for (const c of commands) console.log(`  ${c}`)
+    if (overrides) {
+      console.log("  add to package.json, then reinstall:")
+      console.log(JSON.stringify(overrides, null, 2).replace(/^/gm, "    "))
+    }
+    for (const n of removeParentsOf) console.log(`  ${WHY[r.manager]} ${n}   # find what pulls it in, and remove that`)
+    console.log("\nIf any of these were ever installed, treat that machine's secrets as stolen and rotate them.")
   })
 
 program
-  .command("list")
-  .description("list advisories and their quorum status")
-  .addOption(
-    new Option("--status <s>", "filter").choices(["active", "pending", "withdrawn", "missing", "all"]).default("all"),
-  )
-  .option("--json", "machine-readable output")
-  .action(async (o) => {
-    try {
-      const cfg = loadConfig(program.opts().config)
-      const r = await loadStatuses(cfg)
-      const rows = r.statuses.filter((s) => o.status === "all" || s.status === o.status.toUpperCase())
-      if (o.json) return console.log(json(rows))
-      for (const w of r.warnings) console.error(`warning: ${w}`)
-      if (!rows.length) return console.log("no advisories")
-      for (const s of rows) {
-        const osv = s.advisory?.osv
-        console.log(
-          `${s.label.padEnd(22)} ${osv?.id ?? "?"}  ${osv?.affected.map((a) => a.package.name).join(", ") ?? ""}  [${osv?.database_specific.mene.severity ?? "?"}]`,
-        )
-        console.log(`  ${s.key}  witnesses: ${s.witnesses.map((w) => `${short(w.issuer)}:${w.verdict}`).join(" ")}`)
+  .command("package <spec...>")
+  .description("look up packages before installing them, e.g. `mene package chalk@5.6.1 left-pad`")
+  .action(async (specs: string[]) => {
+    const { index, warnings } = await loadIndex(config().indexUrl)
+    warn(warnings)
+    for (const spec of specs) {
+      const [name, v] = splitSpec(spec) ?? [spec]
+      const entries = Object.hasOwn(index.packages, name) ? index.packages[name]! : []
+      const ids = v ? lookup(index, name, v) : entries.map((e) => e[0])
+      if (!ids.length) {
+        console.log(`✓ ${spec}: no known malicious ${v ? "release" : "versions"}`)
+        continue
       }
-    } catch (err) {
-      console.error(`error: ${(err as Error).message}`)
-      process.exit(2)
-    }
-  })
-
-program
-  .command("verify <advisoryKey>")
-  .description("show creator, owner, flags, expiry and witnesses for one advisory, with explorer links")
-  .option("--json", "machine-readable output")
-  .action(async (key: string, o) => {
-    try {
-      const cfg = loadConfig(program.opts().config)
-      const pub = publicClient({ rpcUrl: cfg.rpcUrl })
-      const [adv, live, head] = await Promise.all([
-        readAdvisory(pub, key),
-        readLive(pub, cfg.issuers),
-        pub.getBlockNumber(),
-      ])
-      const { statuses } = resolveStatus({
-        issuers: cfg.issuers,
-        threshold: cfg.threshold,
-        liveAttestations: live.attestations,
-        liveAdvisories: live.advisories,
-        state: loadState(),
-      })
-      const s = statuses.find((x) => x.key === key.toLowerCase())
-      if (o.json) return console.log(json({ advisory: adv, status: s, head }))
-      if (!adv) console.log(`advisory ${key}: NOT READABLE on-chain (deleted, expired or never existed)`)
-      else {
-        const sealed = adv.owner.toLowerCase() === BURN_ADDRESS.toLowerCase()
-        const blocksLeft = BigInt(adv.expiresAt) - head
-        console.log(`${adv.osv.id} — ${adv.osv.summary}`)
-        console.log(`  key        ${adv.key}  ${explorer.entity(adv.key)}`)
-        console.log(`  creator    ${adv.creator}  ${explorer.address(adv.creator)}`)
-        console.log(`  owner      ${adv.owner}${sealed ? "  (SEALED — burn address, no one can delete it)" : ""}`)
-        console.log(`  flags      readonly=${adv.readonly} permissionlessExtension=${adv.permissionlessExtension}`)
-        console.log(
-          `  expires    block ${adv.expiresAt} (~${Math.round((Number(blocksLeft) * 2) / 86400)} days at 2 s/block)`,
-        )
-      }
-      console.log(`  status     ${s?.label ?? "no trusted attestations"}`)
-      for (const w of s?.witnesses ?? []) {
-        console.log(
-          `  witness    ${w.issuer} ${w.verdict} @ block ${w.createdAt}  ${explorer.entity(w.key)}${s?.vanished.some((v) => v.key === w.key) ? "  (VANISHED — counted from cache)" : ""}`,
-        )
-      }
+      // Without a version, a package that was hijacked once but has clean releases isn't a failure.
+      const bad = !!v || isWhollyMalicious(index, name)
+      if (bad) process.exitCode = 1
+      const which = entries.flatMap((e) => e[1] ?? [])
       console.log(
-        `\n  query      ${attestationQuery(pub, cfg.issuers[0] ?? "0x0000000000000000000000000000000000000000").toString()}`,
+        bad
+          ? `✗ ${spec}: ${isWhollyMalicious(index, name) ? "malicious, every version" : "malicious release"}`
+          : `! ${spec}: has had malicious releases (${which.join(", ") || "see the advisory"}); other versions aren't flagged`,
       )
-    } catch (err) {
-      console.error(`error: ${(err as Error).message}`)
-      process.exit(2)
+      for (const id of ids) console.log(`    ${advisoryUrl(id)}`)
     }
   })
 
 program
-  .command("publish <file>")
-  .description("inscribe an OSV advisory (issuer; env MENE_ISSUER_KEY)")
-  .addOption(
-    new Option("--seal <mode>", "seal to the burn address").choices(["batch", "separate", "none"]).default("batch"),
-  )
-  .action(async (file: string, o) => {
-    try {
-      const cfg = loadConfig(program.opts().config)
-      const pub = publicClient({ rpcUrl: cfg.rpcUrl })
-      const wallet = walletClient(requireKey("MENE_ISSUER_KEY"), { rpcUrl: cfg.rpcUrl })
-      const r = await publishAdvisory(pub, wallet, JSON.parse(readFileSync(file, "utf8")), { sealMode: o.seal })
-      console.log(json({ ...r, explorer: explorer.tx(r.txHash) }))
-    } catch (err) {
-      console.error(`error: ${(err as Error).message}`)
-      process.exit(2)
-    }
+  .command("update")
+  .description("download the latest malware index, e.g. before working offline")
+  .action(async () => {
+    const { index, warnings } = await loadIndex(config().indexUrl, { refresh: true })
+    warn(warnings)
+    console.log(`${index.advisories.toLocaleString("en-US")} advisories, built ${day(index.generated)}`)
+    console.log(cachePath())
   })
 
-program
-  .command("attest <advisoryKey>")
-  .description("confirm or withdraw an advisory (issuer; env MENE_ISSUER_KEY)")
-  .option("--confirm")
-  .option("--withdraw")
-  .option("--reason <text>")
-  .action(async (key: string, o) => {
-    if (!!o.confirm === !!o.withdraw) {
-      console.error("error: pass exactly one of --confirm / --withdraw")
-      process.exit(2)
-    }
-    try {
-      const cfg = loadConfig(program.opts().config)
-      const pub = publicClient({ rpcUrl: cfg.rpcUrl })
-      const wallet = walletClient(requireKey("MENE_ISSUER_KEY"), { rpcUrl: cfg.rpcUrl })
-      const r = await attest(wallet, key, o.confirm ? "confirm" : "withdraw", o.reason)
-      console.log(json({ ...r, explorer: explorer.tx(r.txHash) }))
-    } catch (err) {
-      console.error(`error: ${(err as Error).message}`)
-      process.exit(2)
-    }
-  })
-
-program
-  .command("keepalive [key]")
-  .description(
-    "permissionless Lifetime Extension for one entity or --all advisories+attestations (env MENE_KEEPER_KEY)",
-  )
-  .option("--all")
-  .option("--days <n>", "new lifetime in days, counted from now", "365")
-  .action(async (key: string | undefined, o) => {
-    try {
-      const cfg = loadConfig(program.opts().config)
-      let keys: string[]
-      if (o.all) {
-        const live = await readLive(publicClient({ rpcUrl: cfg.rpcUrl }), cfg.issuers)
-        keys = [...Object.keys(live.advisories), ...live.attestations.map((a) => a.key)]
-      } else if (key) keys = [key]
-      else throw new Error("pass an entity key or --all")
-      if (!keys.length) return console.log("nothing to extend")
-      const days = Number(o.days)
-      if (!Number.isFinite(days) || days <= 0) throw new Error("--days must be a positive number")
-      const r = await keepalive(
-        publicClient({ rpcUrl: cfg.rpcUrl }),
-        walletClient(requireKey("MENE_KEEPER_KEY"), { rpcUrl: cfg.rpcUrl }),
-        keys,
-        days,
-      )
-      console.log(json({ ...r, explorer: r.txHash ? explorer.tx(r.txHash) : null }))
-    } catch (err) {
-      console.error(`error: ${(err as Error).message}`)
-      process.exit(2)
-    }
-  })
-
-program
-  .command("cache")
-  .description("print the anti-burial cache location")
-  .action(() => console.log(cachePath()))
-
-program.parseAsync()
+program.parseAsync().catch((err: Error) => {
+  if (err instanceof CommanderError) {
+    // Commander has already printed the message. Help and --version exit 0.
+    process.exitCode = err.exitCode === 0 ? 0 : 2
+    return
+  }
+  console.error(`error: ${err.message}`)
+  process.exitCode = 2
+})

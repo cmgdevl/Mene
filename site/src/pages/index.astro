@@ -5,19 +5,19 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, "")
 
 const values = [
   [
-    "Can't be deleted",
-    "Once a warning is confirmed, nobody can edit or remove it: not its author, not us, not a hacked account.",
-    "delete",
+    "225,000+ malicious packages",
+    "Mene checks against all of OpenSSF's malware advisories, not a hand-picked list, and refreshes them every three hours.",
+    "data",
   ],
   [
-    "One hacked account can't fake or hide a warning",
-    "Independent witnesses must agree before a warning counts, and before it can be withdrawn.",
-    "hacked",
-  ],
-  [
-    "Your code never leaves your machine",
-    "Matching runs in your browser or your CI runner. Mene never sees your package list.",
+    "Your package list stays with you",
+    "Mene downloads the whole malware list and compares it on your machine, so no server ever learns what you use.",
     "privacy",
+  ],
+  [
+    "It tells you what to run",
+    "You get the exact command for npm, pnpm, Yarn or Bun, with the last clean release from before the hijack.",
+    "fixes",
   ],
 ]
 ---
@@ -25,8 +25,8 @@ const values = [
   <section class="panel hero">
     <div class="wrap hero-grid">
       <div class="hero-copy">
-        <h1>Warnings that can’t be erased.</h1>
-        <p class="lede">Mene tells you if your project uses a hijacked npm package, and blocks it in CI. Warnings are confirmed by independent witnesses and stored where no one can delete them.</p>
+        <h1>Catch hijacked npm packages.</h1>
+        <p class="lede">Mene checks your lockfile against more than 225,000 npm packages known to be malicious, tells you how to fix it, and fails your build before a bad one ships.</p>
       </div>
       <CheckPanel mode="hero" />
     </div>
@@ -34,7 +34,7 @@ const values = [
 
   <section class="wrap section latest" aria-labelledby="latest-h">
     <div class="section-head">
-      <h2 id="latest-h">Latest advisories</h2>
+      <h2 id="latest-h">Hijacks of widely used packages</h2>
       <a class="btn" href={`${base}/advisories`}>View all</a>
     </div>
     <div id="latest"><div class="sk-list"><div class="sk"></div><div class="sk"></div><div class="sk"></div></div></div>
@@ -55,14 +55,12 @@ const values = [
     <div class="wrap ci-grid">
       <div>
         <h2 id="ci-h">Protect your CI</h2>
-        <p class="lede">Add one step to your GitHub workflow. The build fails if a hijacked version appears, and the job summary shows the fix.</p>
+        <p class="lede">Add one step to your GitHub workflow. The build fails if a malicious package appears, and the job summary shows the fix.</p>
         <a class="btn primary" href={`${base}/setup`}>Full setup in 2 minutes</a>
       </div>
       <div class="snippet">
-<pre><code id="ci-snippet">- uses: actions/checkout@v4
-- uses: andrew1234-arch/mene@v1
-  with:
-    lockfile: package-lock.json</code></pre>
+<pre><code id="ci-snippet">- uses: actions/checkout@v5
+- uses: cmgdevl/mene@v1</code></pre>
         <button class="btn" data-copy-from="ci-snippet">Copy</button>
       </div>
     </div>
@@ -94,24 +92,15 @@ const values = [
 </style>
 
 <script>
-  import { advRow, errorHtml, freshnessHtml, isTest, publishedAt, watchWall } from "../scripts/mene"
+  import { advisoryList, freshnessHtml, loadRecent, showError } from "../scripts/mene"
   const out = document.getElementById("latest")!
-  const fresh = document.getElementById("fresh")!
-  watchWall(
-    (w, f) => {
-      // Real advisories only: test advisories appear on /advisories, never here.
-      const rows = w.statuses
-        .filter((s) => s.status === "ACTIVE" && s.advisory && !isTest(s.advisory.osv))
-        .sort((a, b) => publishedAt(b) - publishedAt(a))
-        .slice(0, 5)
-      out.innerHTML = rows.length
-        ? `<ul class="adv-list">${rows.map((s) => advRow(s)).join("")}</ul>`
-        : `<div class="empty"><p><strong>No confirmed advisories right now.</strong></p><p class="muted">When witnesses confirm a hijacked package, it appears here. You can still check your project.</p></div>`
-      fresh.innerHTML = freshnessHtml(w, f)
-    },
-    (err, retry) => {
-      out.innerHTML = errorHtml(err)
-      out.querySelector("[data-retry]")?.addEventListener("click", retry)
-    },
-  )
+  const load = () =>
+    loadRecent().then(
+      (d) => {
+        out.innerHTML = advisoryList(d.notable.slice(0, 6))
+        document.getElementById("fresh")!.innerHTML = freshnessHtml(d)
+      },
+      () => showError(out, load),
+    )
+  void load()
 </script>

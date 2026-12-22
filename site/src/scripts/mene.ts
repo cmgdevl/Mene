@@ -1,205 +1,81 @@
 import {
-  type AdvisoryStatus,
-  DEFAULT_THRESHOLD,
-  type MeneState,
-  explorer,
-  migrateState,
-  publicClient,
-  readLive,
-  resolveStatus,
-  severityOf,
+  INDEX_URL,
+  type MalwareIndex,
+  RECENT_URL,
+  type RecentAdvisory,
+  type RecentFeed,
+  STALE_AFTER_MS,
+  advisoryUrl,
+  readIndex,
 } from "@mene/sdk"
-import defaultWitnessesJson from "../data/witnesses.json"
-
-const defaultWitnesses = defaultWitnessesJson
 
 /** Site root ("" at a domain root, "/sub" when served from a sub-path). */
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "")
 
-/** URL of a site page, e.g. "/check". */
-const route = (page: string) => `${BASE}/${page}`
+// ------------------------------------------------------------------ data
 
-export interface Trust {
-  issuers: { name: string; address: string }[]
-  threshold: number
+const FRESH_MS = 60 * 60 * 1000
+const CACHE = "mene-index-v1"
+const SAVED_AT = "x-mene-saved-at"
+
+/** Cache Storage is missing or throws in private windows and on plain http; then every visit downloads. */
+async function openCache(): Promise<Cache | undefined> {
+  try {
+    return await caches.open(CACHE)
+  } catch {
+    return undefined
+  }
 }
 
-type Area = "local" | "session"
-// Touching window.localStorage itself can throw (blocked site data), so resolve it inside try.
-const area = (a: Area): Storage => (a === "session" ? window.sessionStorage : window.localStorage)
-export const store = {
-  get<T>(k: string, a: Area = "local"): T | undefined {
-    try {
-      const v = area(a).getItem(k)
-      return v ? (JSON.parse(v) as T) : undefined
-    } catch {
-      return undefined
-    }
-  },
-  set(k: string, v: unknown, a: Area = "local") {
-    try {
-      area(a).setItem(
-        k,
-        JSON.stringify(v, (_k, x) => (typeof x === "bigint" ? x.toString() : x)),
-      )
-    } catch {
-      /* private mode: run stateless */
-    }
-  },
-  del(k: string, a: Area = "local") {
-    try {
-      area(a).removeItem(k)
-    } catch {}
-  },
-}
-
-/** The site trusts the three demo witnesses. Change trust in mene.config.json or the Action inputs. */
-export function getTrust(): Trust {
-  return { issuers: defaultWitnesses as Trust["issuers"], threshold: DEFAULT_THRESHOLD }
-}
-export const isTrusted = (a: string) => getTrust().issuers.some((i) => i.address.toLowerCase() === a.toLowerCase())
-
-/** The browser's own anti-burial memory: what this browser has seen before. */
-export function getState(): MeneState | undefined {
-  return migrateState(store.get<unknown>("mene:state"))
-}
-
-let _pub: ReturnType<typeof publicClient> | undefined
-export function pub() {
-  if (!_pub) _pub = publicClient()
-  return _pub
-}
-
-export interface Wall {
-  statuses: AdvisoryStatus[]
-  blockNumber: string
-  invalid: Record<string, string>
-  trust: Trust
-  at: number
-  v: 2
-}
-
-let inflight: Promise<Wall> | undefined
-
-const WALL_KEY = "mene:wall"
-/** The last advisory snapshot this browser read, whatever its age (localStorage). */
-export function savedWall(): Wall | undefined {
-  const w = store.get<Wall>(WALL_KEY)
-  return w?.v === 2 && Array.isArray(w.statuses) ? w : undefined
-}
-export const forgetWall = () => store.del(WALL_KEY)
-
+let index: Promise<MalwareIndex> | undefined
 /**
- * How long a snapshot counts as current. The public RPC meters queries per IP (friction.md #12),
- * so moving between pages reuses a recent read instead of querying Arkiv again.
+ * The full malware index (about 2 MB), downloaded whole so that no package name is ever sent. It is
+ * kept for an hour, and an older copy is used when the download fails.
  */
-const FRESH_MS = 60_000
+export function loadIndex(): Promise<MalwareIndex> {
+  index ??= fetchIndex().catch((err) => {
+    index = undefined
+    throw err
+  })
+  return index
+}
 
-/** Reads Arkiv and resolves quorum. The snapshot is saved in localStorage and reused for FRESH_MS. */
-export async function loadWall(opts: { fresh?: boolean } = {}): Promise<Wall> {
-  if (!opts.fresh) {
-    const cached = savedWall()
-    if (cached && Date.now() - cached.at < FRESH_MS) return cached
-  }
-  inflight ??= (async () => {
+async function fetchIndex(): Promise<MalwareIndex> {
+  const cache = await openCache()
+  const saved = await cache?.match(INDEX_URL)
+  const age = saved ? Date.now() - Number(saved.headers.get(SAVED_AT)) : Number.POSITIVE_INFINITY
+  if (saved && age < FRESH_MS) {
     try {
-      const trust = getTrust()
-      if (!trust.issuers.length) throw new NoWitnessesError()
-      const live = await readLive(
-        pub(),
-        trust.issuers.map((i) => i.address),
-      )
-      const out = resolveStatus({
-        issuers: trust.issuers.map((i) => i.address),
-        threshold: trust.threshold,
-        liveAttestations: live.attestations,
-        liveAdvisories: live.advisories,
-        state: getState(),
-      })
-      store.set("mene:state", out.state)
-      const wall: Wall = {
-        statuses: out.statuses,
-        blockNumber: live.blockNumber.toString(),
-        invalid: live.invalid,
-        trust,
-        at: Date.now(),
-        v: 2,
-      }
-      store.set(WALL_KEY, wall)
-      setConnection({ ok: true, block: wall.blockNumber })
-      return wall
-    } catch (err) {
-      if (!(err instanceof NoWitnessesError)) setConnection({ ok: false })
-      throw err
-    } finally {
-      inflight = undefined
+      return await readIndex(await saved.clone().arrayBuffer())
+    } catch {
+      // Unreadable copy: download a new one.
     }
-  })()
-  return inflight
-}
-
-export type Freshness = "saved" | "live" | "stale"
-
-/**
- * Renders the saved snapshot at once (if any), then refreshes from Arkiv and renders again; a
- * snapshot younger than FRESH_MS is shown as current without a new read. When Arkiv is unreachable
- * it keeps the saved data, reports it as stale and retries with backoff (10 s, doubling to 2 min),
- * so a throttled browser doesn't keep spending its query budget.
- */
-export function watchWall(render: (w: Wall, f: Freshness) => void, onError: (err: unknown, retry: () => void) => void) {
-  const cached = savedWall()
-  const current = cached && Date.now() - cached.at < FRESH_MS
-  if (cached && !current) render(cached, "saved")
-  let timer: ReturnType<typeof setTimeout> | undefined
-  let delay = 10_000
-  const run = (fresh = true) => {
-    clearTimeout(timer)
-    loadWall({ fresh })
-      .then((w) => {
-        delay = 10_000
-        render(w, "live")
-      })
-      .catch((err) => {
-        const saved = savedWall()
-        if (saved) render(saved, "stale")
-        else onError(err, () => run())
-        if (!(err instanceof NoWitnessesError)) {
-          timer = setTimeout(run, delay)
-          delay = Math.min(delay * 2, 120_000)
-        }
-      })
   }
-  run(!current)
-  return () => run()
-}
-
-/** "Updated just now" / "Showing saved data from 14:02; Arkiv unreachable" line for data views. */
-export function freshnessHtml(w: Wall, f: Freshness): string {
-  const t = new Date(w.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
-  if (f === "stale")
-    return `<p class="fresh is-stale" role="status">Showing saved data from ${esc(t)}; Arkiv unreachable. Retrying…</p>`
-  if (f === "saved") return `<p class="fresh" role="status">Saved at ${esc(t)} · updating…</p>`
-  return `<p class="fresh is-live" role="status">Updated ${Date.now() - w.at < 5_000 ? "just now" : `at ${esc(t)}`} · block ${esc(w.blockNumber)}</p>`
-}
-
-class NoWitnessesError extends Error {
-  constructor() {
-    super("No witnesses configured")
+  try {
+    const r = await fetch(INDEX_URL)
+    if (!r.ok) throw new Error(`HTTP ${r.status}`)
+    const gz = await r.arrayBuffer()
+    const parsed = await readIndex(gz)
+    await cache?.put(INDEX_URL, new Response(gz, { headers: { [SAVED_AT]: String(Date.now()) } })).catch(() => {})
+    return parsed
+  } catch (err) {
+    if (saved) return readIndex(await saved.arrayBuffer())
+    throw err
   }
 }
 
-// ------------------------------------------------------------------ connection indicator
-
-type Conn = { ok: boolean; block?: string }
-const connListeners = new Set<(c: Conn) => void>()
-let conn: Conn | undefined
-export function setConnection(c: Conn) {
-  conn = c
-  for (const l of connListeners) l(c)
+export async function loadRecent(): Promise<RecentFeed> {
+  const r = await fetch(RECENT_URL)
+  if (!r.ok) throw new Error(`HTTP ${r.status}`)
+  return r.json()
 }
-export function onConnection(l: (c: Conn) => void) {
-  connListeners.add(l)
-  if (conn) l(conn)
+
+/** "225,983 malware advisories · updated 22 Dec 2026, 08:20", with a warning when the data is old. */
+export function freshnessHtml(d: { generated: string; advisories: number }): string {
+  const when = new Date(d.generated)
+  const stale = Date.now() - when.getTime() > STALE_AFTER_MS
+  const at = when.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })
+  return `<p class="fresh ${stale ? "is-stale" : "is-live"}" role="status">${d.advisories.toLocaleString()} malware advisories · updated ${esc(at)}${stale ? ". This data is old; newer malware may be missing." : ""}</p>`
 }
 
 // ------------------------------------------------------------------ rendering helpers
@@ -209,21 +85,6 @@ export const esc = (s: unknown) =>
     /[&<>"']/g,
     (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!,
   )
-
-export const short = (a: string) => (a.length > 14 ? `${a.slice(0, 6)}…${a.slice(-4)}` : a)
-
-export function witnessName(address: string, trust = getTrust()): string | undefined {
-  return trust.issuers.find((i) => i.address.toLowerCase() === address.toLowerCase())?.name || undefined
-}
-
-/** Address/key with explorer link and copy button. */
-export function addrHtml(a: string, kind: "address" | "entity" | "tx" = "address", label?: string) {
-  return `<span class="addr-wrap"><a class="addr" href="${explorer[kind](a)}" target="_blank" rel="noopener" title="${esc(a)}">${esc(label ?? short(a))}</a><button class="copy" data-copy="${esc(a)}" aria-label="Copy ${esc(a)}" title="Copy">⧉</button></span>`
-}
-
-export function sevBadge(sev: string | undefined) {
-  return sev ? `<span class="sev sev-${esc(sev)}">${esc(sev)}</span>` : ""
-}
 
 export function toast(msg: string, kind: "ok" | "err" = "ok") {
   let host = document.getElementById("toasts")
@@ -265,31 +126,12 @@ document.addEventListener("click", (e) => {
   if (from) void copyText(document.getElementById(from.dataset.copyFrom!)?.textContent ?? "", from)
 })
 
-/** Friendly network error with a retry button. */
-export function errorHtml(err: unknown): string {
-  if (err instanceof NoWitnessesError) {
-    return `<div class="empty"><p><strong>No witnesses are set up yet.</strong></p><p class="muted">Advisories appear here once witnesses publish and confirm them. See <a href="${route("witnesses")}">Witnesses</a>.</p></div>`
-  }
-  return `<div class="empty"><p><strong>Can't load advisories right now.</strong></p><p class="muted">The advisory network (Arkiv) didn't answer. Mene keeps retrying every 10 seconds.</p><button class="btn" data-retry>Retry now</button></div>`
-}
-export function showError(el: HTMLElement, err: unknown, retry?: () => void) {
-  el.innerHTML = errorHtml(err)
-  el.querySelector("[data-retry]")?.addEventListener("click", () => {
-    el.innerHTML = skeleton(3)
-    retry?.()
+export function showError(el: HTMLElement, retry: () => void) {
+  el.innerHTML = `<div class="empty"><p><strong>Can't load the malware data right now.</strong></p><p class="muted">It comes from GitHub. Check your connection, then try again.</p><button class="btn" data-retry>Try again</button></div>`
+  el.querySelector("[data-retry]")!.addEventListener("click", () => {
+    el.innerHTML = `<div class="sk-list">${'<div class="sk"></div>'.repeat(3)}</div>`
+    retry()
   })
-}
-
-const skeleton = (n = 3) => `<div class="sk-list">${'<div class="sk"></div>'.repeat(n)}</div>`
-
-/** Approximate time left at the nominal 2 s block time. */
-export function blocksToHuman(blocks: bigint | number): string {
-  const s = Number(blocks) * 2
-  if (s <= 0) return "expired"
-  const d = Math.floor(s / 86400)
-  if (d >= 1) return `${d} day${d === 1 ? "" : "s"}`
-  const h = Math.floor(s / 3600)
-  return h >= 1 ? `${h} h` : `${Math.ceil(s / 60)} min`
 }
 
 /** Shareable page links with query strings, e.g. /advisories/?id=MAL-2025-46974. */
@@ -300,56 +142,9 @@ export function link(page: string, params: Record<string, string> = {}): string 
 /** Page parameters from the query string. */
 export const params = () => new URLSearchParams(location.search)
 
-type Osv = NonNullable<AdvisoryStatus["advisory"]>["osv"]
-/** Advisory pages are addressed by their OSV id; the entity key works too. */
-export const advisoryUrl = (keyOrId: string, wall?: Wall) => {
-  const s = wall?.statuses.find((x) => x.key === keyOrId.toLowerCase())
-  return link("advisories", { id: s?.advisory?.osv.id ?? keyOrId })
-}
-const advisoryHref = (s: AdvisoryStatus) => link("advisories", { id: s.advisory?.osv.id ?? s.key })
 export const packageHref = (name: string) => link("packages", { name })
 
-/** Find an advisory by OSV id, alias or entity key. */
-export function findAdvisory(w: Wall, idOrKey: string): AdvisoryStatus | undefined {
-  const q = idOrKey.toLowerCase()
-  return w.statuses.find(
-    (s) =>
-      s.key === q ||
-      s.advisory?.osv.id.toLowerCase() === q ||
-      s.advisory?.osv.aliases?.some((a) => a.toLowerCase() === q),
-  )
-}
-
-/** Advisories written only to exercise the system (synthetic packages, preview samples). */
-export function isTest(o: Osv | undefined): boolean {
-  if (!o) return false
-  return (
-    o.id.startsWith("SAMPLE-") ||
-    /^DEMO\b/i.test(o.summary) ||
-    o.affected.some((a) => a.package.name.startsWith("mene-demo-"))
-  )
-}
-
-/** Product wording for a status: always a word, never colour alone. */
-export function statusWord(s: Pick<AdvisoryStatus, "status" | "label" | "confirmers" | "threshold">): string {
-  switch (s.status) {
-    case "ACTIVE":
-      return "Confirmed"
-    case "PENDING":
-      return `Awaiting confirmation ${s.confirmers.length}/${s.threshold}`
-    case "WITHDRAWN":
-      return "Withdrawn"
-    default:
-      return "Removed from Arkiv · still enforced"
-  }
-}
-export function statusChip(s: AdvisoryStatus) {
-  return `<span class="chip ${s.status}">${esc(statusWord(s))}</span>`
-}
-export const pkgNames = (o: Osv | undefined) => [...new Set(o?.affected.map((a) => a.package.name) ?? [])]
-export const publishedAt = (s: AdvisoryStatus) => Date.parse(s.advisory?.osv.published ?? "") || 0
-
-export function fmtDate(iso: string | undefined) {
+function fmtDate(iso: string | undefined) {
   if (!iso) return ""
   const d = new Date(iso)
   return Number.isNaN(d.getTime())
@@ -357,30 +152,17 @@ export function fmtDate(iso: string | undefined) {
     : d.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" })
 }
 
-/** "5.6.1" / "≥1.0.0 <1.0.3" style summary of an OSV affected entry. */
-export function affectedText(a: { versions?: string[]; ranges?: { events: Record<string, string>[] }[] }) {
-  const parts = [...(a.versions ?? [])]
-  for (const r of a.ranges ?? []) {
-    const bits: string[] = []
-    for (const e of r.events) {
-      if (e.introduced !== undefined) bits.push(e.introduced === "0" ? "all" : `≥${e.introduced}`)
-      if (e.fixed !== undefined) bits.push(`<${e.fixed}`)
-      if (e.last_affected !== undefined) bits.push(`≤${e.last_affected}`)
-    }
-    parts.push(bits.join(" "))
-  }
-  return parts.join(", ")
+/** A list of flagged releases: package, versions, date, and a link to the full advisory on OSV. */
+export function advisoryList(rows: RecentAdvisory[]): string {
+  return `<ul class="adv-list">${rows
+    .map((r) => {
+      const more = r.versions.length > 4 ? ` +${r.versions.length - 4} more` : ""
+      return `<li><a class="adv" href="${packageHref(r.package)}">
+        <div class="t"><span class="pk">${esc(r.package)}</span> <code class="bad-v">${esc(r.versions.slice(0, 4).join(", "))}${more}</code></div>
+        <div class="right"><span class="wit">${esc(fmtDate(r.published))}</span></div>
+      </a></li>`
+    })
+    .join("")}</ul>`
 }
 
-/** One advisory as a row: package, version, severity, status in words, witnesses. */
-export function advRow(s: AdvisoryStatus, opts: { compact?: boolean } = {}): string {
-  const o = s.advisory?.osv
-  const pk =
-    o?.affected.map((a) => `${a.package.name} ${affectedText(a as never)}`).join(" · ") ?? "Content not readable"
-  const test = isTest(o) ? `<span class="src-tag">Test advisory</span>` : ""
-  return `<li><a class="adv ${s.status === "WITHDRAWN" ? "withdrawn" : ""}" href="${advisoryHref(s)}">
-    <div class="t"><span class="pk">${esc(pk)}</span>${sevBadge(o ? severityOf(o) : undefined)}${test}</div>
-    <div class="right">${statusChip(s)}<span class="wit">${s.confirmers.length} of ${getTrust().issuers.length} witnesses</span></div>
-    ${opts.compact ? "" : `<div class="sum">${esc(o?.summary ?? "")}${o?.published ? ` · ${esc(fmtDate(o.published))}` : ""}</div>`}
-  </a></li>`
-}
+export { advisoryUrl }

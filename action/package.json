@@ -1,6 +1,6 @@
 {
   "name": "@mene/action",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
   "license": "MIT",
   "type": "module",
@@ -8,7 +8,6 @@
     "build": "tsup"
   },
   "dependencies": {
-    "@mene/sdk": "0.1.0",
-    "mene-check": "0.1.1"
+    "mene-check": "1.0.0"
   }
 }

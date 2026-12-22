@@ -1,7 +1,7 @@
 {
   "name": "Mene",
   "short_name": "Mene",
-  "description": "Quorum-confirmed npm compromise advisories on Arkiv",
+  "description": "Catch hijacked npm packages before they ship",
   "icons": [
     {
       "src": "android-chrome-192x192.png",

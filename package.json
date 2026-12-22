@@ -2,7 +2,7 @@
   "name": "mene",
   "private": true,
   "version": "0.1.0",
-  "description": "The writing on the wall for poisoned packages: quorum-witnessed npm compromise advisories on Arkiv.",
+  "description": "Finds hijacked and malicious npm packages in your lockfile, and blocks them in CI.",
   "license": "MIT",
   "type": "module",
   "engines": {
@@ -24,25 +24,19 @@
     "site:dev": "npm run dev -w site",
     "site:build": "npm run build -w site",
     "site:check": "npm run check -w site",
-    "keys": "tsx scripts/keys.ts",
-    "spike": "tsx scripts/spike.ts",
-    "mirror": "tsx scripts/mirror.ts",
-    "seed": "tsx scripts/seed.ts",
-    "attack": "tsx scripts/attack.ts",
-    "smoke": "tsx scripts/smoke.ts",
     "knip": "knip",
-    "docs:links": "tsx scripts/check-doc-links.ts"
+    "index": "tsx scripts/build-index.ts"
   },
   "devDependencies": {
-    "@arkiv-network/sdk": "0.8.1",
     "@biomejs/biome": "1.9.4",
     "@types/node": "^22.20.5",
     "@types/semver": "^7.8.0",
+    "fflate": "^0.8.2",
     "knip": "^6.41.0",
+    "semver": "^7.8.6",
     "tsup": "^8.5.1",
     "tsx": "^4.23.15",
     "typescript": "^5.9.3",
-    "viem": "^2.21.0",
     "vitest": "^5.0.5"
   }
 }

@@ -17,7 +17,7 @@ const links = [
   ["/check", "Check"],
   ["/advisories", "Advisories"],
   ["/setup", "Set up CI"],
-  ["/trust", "Trust"],
+  ["/trust", "How it works"],
 ]
 ---
 <!doctype html>
@@ -25,7 +25,7 @@ const links = [
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>{title === "Mene" ? "Mene — warnings that can't be erased" : `${title} · Mene`}</title>
+  <title>{title === "Mene" ? "Mene — catch hijacked npm packages" : `${title} · Mene`}</title>
   <meta name="description" content={description} />
   <meta property="og:title" content={title === "Mene" ? "Mene" : `${title} · Mene`} />
   <meta property="og:description" content={description} />
@@ -53,8 +53,7 @@ const links = [
       <form class="search" role="search" action={`${base}/packages/`} method="get" id="search-form">
         <label class="sr" for="pkg-search">Search packages</label>
         <svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M7 1.5a5.5 5.5 0 0 1 4.39 8.82l3.15 3.15-1.06 1.06-3.15-3.15A5.5 5.5 0 1 1 7 1.5Zm0 1.5a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z"/></svg>
-        <input id="pkg-search" name="name" type="search" placeholder="Search packages" autocomplete="off" list="pkg-list" spellcheck="false" />
-        <datalist id="pkg-list"></datalist>
+        <input id="pkg-search" name="name" type="search" placeholder="Search packages" autocomplete="off" spellcheck="false" />
       </form>
       <nav class="main" id="nav" aria-label="Main">
         {links.map(([href, label]) => (
@@ -78,7 +77,7 @@ const links = [
         <div class="foot-ci">
           <h4>Block hijacked packages in CI</h4>
           <div class="ci-field">
-            <code id="ci-line">uses: andrew1234-arch/mene@v1</code>
+            <code id="ci-line">uses: cmgdevl/mene@v1</code>
             <button type="button" class="ci-copy" data-copy-from="ci-line" aria-label="Copy the Action line">Copy</button>
           </div>
           <p class="small muted"><a href={`${base}/setup`}>Full setup in under 2 minutes →</a></p>
@@ -92,11 +91,12 @@ const links = [
             <li><a href={`${base}/setup`}>Set up CI</a></li>
           </ul>
         </nav>
-        <nav aria-label="Trust">
-          <h4>Trust</h4>
+        <nav aria-label="How it works">
+          <h4>How it works</h4>
           <ul>
-            <li><a href={`${base}/trust`}>How Mene earns trust</a></li>
-            <li><a href={`${base}/witnesses`}>Witnesses</a></li>
+            <li><a href={`${base}/trust#data`}>Where the data comes from</a></li>
+            <li><a href={`${base}/trust#privacy`}>Privacy</a></li>
+            <li><a href={`${base}/trust#limits`}>Limits</a></li>
           </ul>
         </nav>
         <nav aria-label="Project">
@@ -109,16 +109,16 @@ const links = [
           </ul>
         </nav>
         <div class="foot-social">
-          <h4>Data lives on Arkiv</h4>
-          <p class="small muted"><span class="net" id="net"><i></i><span>Connecting…</span></span></p>
+          <h4>Open data</h4>
+          <p class="small muted">Advisories from <a href="https://github.com/ossf/malicious-packages">OpenSSF malicious-packages</a>, through <a href="https://osv.dev">OSV</a>.</p>
         </div>
       </div>
-      <p class="disclaimer">Advisories are stored on Arkiv and read straight from your browser; there is no Mene server. Package names are trademarks of their owners and appear here only to identify affected software.</p>
+      <p class="disclaimer">Mene checks for known malicious packages. A clean result means none are known, not that a project is safe. Package names are trademarks of their owners and appear here only to identify affected software.</p>
       <a class="giant" href={`${base}/`} aria-label="Mene home"><Logo class="giant-logo" /></a>
     </div>
   </footer>
   <script>
-    import { link, onConnection, packageHref, pkgNames, pub, savedWall, setConnection } from "../scripts/mene"
+    import { link, packageHref } from "../scripts/mene"
 
     // Colour mode: follows the system until chosen here; the choice is remembered on this device.
     const themeBtn = document.getElementById("theme")!
@@ -139,27 +139,12 @@ const links = [
       document.getElementById("nav-pill")!.classList.toggle("open", open)
     })
 
-    // Package suggestions come from the saved advisory snapshot: typing never touches the network.
-    const list = document.getElementById("pkg-list")!
-    const names = new Set((savedWall()?.statuses ?? []).flatMap((s) => pkgNames(s.advisory?.osv)))
-    list.innerHTML = [...names].sort().map((n) => `<option value="${n.replace(/"/g, "&quot;")}"></option>`).join("")
     const form = document.getElementById("search-form") as HTMLFormElement
     form.addEventListener("submit", (e) => {
       e.preventDefault()
       const name = (form.elements.namedItem("name") as HTMLInputElement).value.trim()
       location.href = name ? packageHref(name) : link("packages")
     })
-
-    const net = document.getElementById("net")!
-    onConnection((c) => {
-      net.className = `net ${c.ok ? "ok" : "down"}`
-      net.querySelector("span")!.textContent = c.ok ? `Tiramisu · block ${c.block}` : "Arkiv unreachable · retrying"
-    })
-    const ping = () =>
-      pub().getBlockNumber().then((b) => setConnection({ ok: true, block: b.toString() }), () => setConnection({ ok: false }))
-    // Data loads report the connection too; the ping only covers idle pages, once a minute.
-    void ping()
-    setInterval(() => { if (!document.hidden) void ping() }, 60_000)
   </script>
 </body>
 </html>
