@@ -149,6 +149,7 @@ const { mode = "full" } = Astro.props
     const todo = (m: Match) => (m.removeEntirely ? "Remove it: every version is malicious" : m.safeVersion ? `Use ${m.safeVersion}` : "Move to a version that isn't flagged")
     if (!matches.length) {
       out!.innerHTML = `<div class="result good"><p class="result-head">No known malicious packages among ${n.toLocaleString()}</p><p class="muted">${esc(name)}</p>${meta}${actions}
+        <p>This checks the lockfile as it is now. To find out whether the project <em>ever</em> had a malicious package, run <code>npx mene-check history</code> in its folder.</p>
         <div class="next"><strong>Keep it that way.</strong> Add Mene to CI so a malicious package can't slip in later. <a class="btn primary" href="${link("setup")}">Protect CI in 2 minutes</a></div></div>`
     } else {
       const cmd = (id: string, text: string) => `<div class="cmd block"><pre><code id="${id}">${esc(text)}</code></pre><button class="btn" data-copy-from="${id}">Copy</button></div>`

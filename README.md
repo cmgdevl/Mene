@@ -14,6 +14,11 @@
 npx mene-check
 ```
 
+**After a hijack hits the news**, to find out whether your project *ever* had it:
+```bash
+npx mene-check history
+```
+
 **In GitHub Actions:**
 ```yaml
 jobs:
@@ -41,6 +46,7 @@ If the file can't be downloaded, Mene uses its saved copy. With no copy it exits
 ## Command line
 ```
 mene check [--lockfile <path>] [--json] [--offline] [--no-registry]   # the default command
+mene history [--all] [--lockfile <path>] [--json] [--offline]          # search the Git history
 mene package <name[@version]>...                                      # look up before installing
 mene update                                                           # download the latest data, e.g. to work offline
 ```
@@ -50,6 +56,8 @@ mene update                                                           # download
 | `0` | No known malicious packages |
 | `1` | Malicious packages found |
 | `2` | Couldn't check: no lockfile, no malware data, or bad options |
+
+`mene history` searches every version of every lockfile in the repository, and shows when each malicious release was added and removed, and by whom. `--all` includes every branch and tag. It exits 1 if it finds anything, even something long gone, and 2 if a shallow clone hides part of the history.
 
 `--offline` makes no requests at all. `--no-registry` skips the npm lookup for safe versions.
 
@@ -93,5 +101,7 @@ npm run build         # sdk, cli and the Action bundle
 npm run site:dev
 npm run index         # build the malware data into index-out/ (downloads about 225 MB)
 ```
+
+To release: raise the version in `packages/cli/package.json`, `action/package.json` and `packages/sdk/package.json`, merge, then run the **release** workflow from the Actions tab. It publishes to npm and moves the `v1` tag.
 
 MIT licensed. The malware advisories come from OpenSSF malicious-packages, under Apache-2.0.

@@ -142,7 +142,18 @@ export function link(page: string, params: Record<string, string> = {}): string 
 /** Page parameters from the query string. */
 export const params = () => new URLSearchParams(location.search)
 
-export const packageHref = (name: string) => link("packages", { name })
+/** /packages/axios, /packages/@scope/name */
+export const packageHref = (name: string) =>
+  `${BASE}/packages/${encodeURIComponent(name).replace("%40", "@").replace("%2F", "/")}`
+/** The package a /packages page is about, from its path or from an older ?name= link. */
+export function packageFromUrl(): string {
+  const path = location.pathname.slice(BASE.length).match(/^\/packages\/(.+?)\/?$/)?.[1]
+  try {
+    return (params().get("name") ?? decodeURIComponent(path ?? "")).trim()
+  } catch {
+    return ""
+  }
+}
 
 function fmtDate(iso: string | undefined) {
   if (!iso) return ""

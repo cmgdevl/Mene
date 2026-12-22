@@ -4,6 +4,7 @@ Finds hijacked and malicious npm packages in your lockfile, and tells you how to
 
 ```bash
 npx mene-check                          # check the lockfile in this folder
+npx mene-check history                  # did this project ever have a malicious package?
 npx mene-check package chalk@5.6.1      # look something up before installing it
 ```
 

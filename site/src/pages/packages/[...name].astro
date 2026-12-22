@@ -1,0 +1,99 @@
+---
+// One page per hijack of a widely used package, e.g. /packages/axios: the answer people search for
+// when it's in the news. Any other name is looked up in the browser by ./index.astro.
+import CheckPanel from "../../components/CheckPanel.astro"
+import { type Attack, attacks } from "../../data/attacks"
+import hijacked from "../../data/hijacked.json"
+import Base from "../../layouts/Base.astro"
+
+export function getStaticPaths() {
+  return attacks.flatMap((attack) => attack.packages.map((name) => ({ params: { name }, props: { name, attack } })))
+}
+interface Props {
+  name: keyof typeof hijacked
+  attack: Attack
+}
+const { name, attack } = Astro.props
+const base = import.meta.env.BASE_URL.replace(/\/$/, "")
+const { id, reported, releases } = hijacked[name]
+const versions = Object.entries(releases)
+const list = new Intl.ListFormat("en", { type: "conjunction" })
+const bad = list.format(versions.map(([v]) => v))
+const one = versions.length === 1
+const date = new Date(`${reported}T12:00:00Z`).toLocaleDateString("en-GB", {
+  day: "numeric",
+  month: "long",
+  year: "numeric",
+  timeZone: "UTC",
+})
+const others = attack.packages.filter((p) => p !== name)
+---
+<Base title={`${name} ${bad} malware: am I affected?`} description={`${name} ${bad} contained malware (reported ${date}). Check your project in seconds, see which version is safe, and what to do if you installed it.`}>
+  <section class="panel flat page-head">
+    <div class="wrap center">
+      <h1>{name} was hijacked. Are you affected?</h1>
+      <p class="lede">{one ? "Version" : "Versions"} <strong>{bad}</strong> contained malware, reported on {date}. Other versions aren't flagged.</p>
+    </div>
+  </section>
+
+  <div class="wrap body">
+    <section aria-labelledby="now">
+      <h2 id="now">Check your project now</h2>
+      <CheckPanel mode="hero" />
+    </section>
+
+    <section aria-labelledby="past">
+      <h2 id="past">Check whether you ever had it</h2>
+      <p>Your project may be clean today but have used {one ? "this version" : "one of these versions"} for a while. Run this in the project folder to search its whole Git history. It shows when a malicious version arrived, when it left, and who was working on it:</p>
+      <div class="cmd"><pre><code id="hist">npx mene-check history</code></pre><button class="btn" data-copy-from="hist">Copy</button></div>
+    </section>
+
+    <section aria-labelledby="safe">
+      <h2 id="safe">Which version is safe</h2>
+      <div class="table-wrap"><table>
+        <thead><tr><th>If you have</th><th>Move to</th></tr></thead>
+        <tbody>{versions.map(([v, good]) => <tr><td><code class="bad-v">{v}</code></td><td><code class="good-v">{good}</code> or a newer version that isn't listed here</td></tr>)}</tbody>
+      </table></div>
+    </section>
+
+    <section aria-labelledby="what">
+      <h2 id="what">What happened</h2>
+      <p>{attack.what}</p>
+      <p>{attack.risk}</p>
+    </section>
+
+    <section aria-labelledby="do">
+      <h2 id="do">If you had a malicious version</h2>
+      <ol>
+        <li>Move to a safe version, delete <code>node_modules</code>, and install again.</li>
+        <li>Work out which machines installed it. Include CI runners and teammates.</li>
+        <li>From a different computer, replace the passwords, tokens and keys that were on those machines: npm, GitHub, cloud accounts, SSH keys and <code>.env</code> files.</li>
+        <li>If anything looks wrong on a machine, reinstall it. Removing the package doesn't remove what it may have left behind.</li>
+      </ol>
+      {attack.signs && <><h3>Signs to look for</h3><ul>{attack.signs.map((s) => <li>{s}</li>)}</ul><p class="small muted">Finding none of these doesn't prove a machine is clean.</p></>}
+    </section>
+
+    {others.length > 0 && <section aria-labelledby="same">
+      <h2 id="same">Hijacked in the same attack</h2>
+      <ul class="same">{others.map((o) => <li><a href={`${base}/packages/${o}`}>{o}</a> <code class="bad-v">{Object.keys(hijacked[o].releases).join(", ")}</code></li>)}</ul>
+    </section>}
+
+    <section aria-labelledby="src">
+      <h2 id="src">Sources</h2>
+      <ul>
+        <li><a href={`https://osv.dev/vulnerability/${id}`}>{id}</a>, the official malware record</li>
+        {attack.sources.map(([label, url]) => <li><a href={url}>{label}</a></li>)}
+      </ul>
+    </section>
+  </div>
+</Base>
+
+<style>
+  .body { max-width: 860px; padding-top: 1.5rem; padding-bottom: 3rem; display: grid; grid-template-columns: minmax(0, 1fr); gap: 2.4rem; }
+  .body h2 { margin: 0 0 .7rem; font-size: clamp(1.35rem, 3vw, 1.75rem); }
+  .body h3 { margin: 1.2rem 0 .4rem; }
+  .body p, .body li { max-width: 70ch; }
+  .body li { margin-bottom: .4rem; }
+  .body p { margin: 0 0 .8rem; }
+  .same { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: .3rem 1rem; }
+</style>

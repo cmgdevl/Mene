@@ -4,6 +4,7 @@ import { Command, CommanderError } from "commander"
 import { version } from "../package.json"
 import { advice, runCheck } from "./check"
 import { loadConfig } from "./config"
+import { type Change, searchHistory } from "./history"
 import { cachePath, loadIndex } from "./store"
 
 // Exit codes: 0 clean, 1 malicious package found, 2 couldn't tell (bad usage, no index, no lockfile).
@@ -51,6 +52,46 @@ program
     }
     for (const n of removeParentsOf) console.log(`  ${WHY[r.manager]} ${n}   # find what pulls it in, and remove that`)
     console.log("\nIf any of these were ever installed, treat that machine's secrets as stolen and rotate them.")
+  })
+
+program
+  .command("history")
+  .description("search the Git history of every lockfile here: did this project ever have a malicious package?")
+  .option("--lockfile <path>", "search only this lockfile")
+  .option("--all", "search every branch and tag, not only the current one")
+  .option("--json", "machine-readable output")
+  .option("--offline", "use only the saved index; make no requests")
+  .action(async (o) => {
+    const cfg = config()
+    const { index, warnings } = await loadIndex(cfg.indexUrl, { offline: o.offline })
+    const r = searchHistory(index, { lockfile: o.lockfile, all: o.all, ignore: cfg.ignore })
+    // With part of the history missing, finding nothing is not an answer.
+    process.exitCode = r.exposures.length ? 1 : r.complete ? 0 : 2
+    if (o.json)
+      return console.log(
+        JSON.stringify({ ...r, warnings: [...warnings, ...r.warnings], index: index.generated }, null, 2),
+      )
+    warn([...warnings, ...r.warnings])
+    const files = r.lockfiles.length === 1 ? r.lockfiles[0] : `${r.lockfiles.length} lockfiles`
+    console.log(
+      `Mene · searched ${r.revisions.toLocaleString("en-US")} versions of ${files} against ${index.advisories.toLocaleString("en-US")} malware advisories (${day(index.generated)})`,
+    )
+    if (!r.exposures.length) {
+      if (r.complete) return console.log("✓ no known malicious package in this history")
+      return console.log("? nothing found, but part of the history couldn't be checked")
+    }
+    console.log(`✗ ${r.exposures.length} malicious release${r.exposures.length === 1 ? "" : "s"} in this history\n`)
+    const line = (c: Change) => `${c.date.slice(0, 10)}  ${c.commit.slice(0, 9)}  ${c.author}`
+    for (const e of r.exposures) {
+      console.log(`  ${e.name}@${e.version}  in ${e.lockfile}`)
+      for (const c of e.added) console.log(`    added    ${line(c)}`)
+      for (const c of e.removed) console.log(`    removed  ${line(c)}`)
+      if (e.current) console.log("    still there now: run `mene check` for the fix")
+      for (const id of e.advisories) console.log(`    ${advisoryUrl(id)}`)
+    }
+    console.log(
+      "\nAnyone who installed this project between those dates may have run the malware, and so may CI.\nTreat the passwords, tokens and keys on those machines as stolen, and replace them.",
+    )
   })
 
 program
