@@ -12,7 +12,7 @@
 **Protect CI** (add to any workflow job):
 ```yaml
 - uses: actions/checkout@v4
-- uses: andrew1234-arch/mene@v1
+- uses: cmgdevl/mene@v1
   with:
     lockfile: package-lock.json
 ```
@@ -76,7 +76,7 @@ The CLI remembers every advisory and confirmation it has seen in `~/.cache/mene/
 - uses: actions/checkout@v4
 - uses: actions/cache@v4            # keeps Mene's memory between runs
   with: { path: "${{ runner.temp }}/mene-cache", key: "mene-${{ github.run_id }}", restore-keys: "mene-" }
-- uses: andrew1234-arch/mene@v1
+- uses: cmgdevl/mene@v1
   with:
     lockfile: package-lock.json
     # issuers: 0xA…,0xB…,0xC…      # defaults to mene.config.json, then the demo witnesses
