@@ -29,7 +29,7 @@
     "node": ">=20"
   },
   "bin": {
-    "mene": "./dist/index.js"
+    "mene": "dist/index.js"
   },
   "files": [
     "dist",
