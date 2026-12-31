@@ -10,10 +10,8 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { gzipSync } from "node:zlib"
 import { unzipSync } from "fflate"
-import semver from "semver"
 import {
   type IndexEntry,
-  type IndexRange,
   type RecentAdvisory,
   type RecentFeed,
   encodeIndex,
@@ -21,6 +19,7 @@ import {
   parseIndex,
   readIndex,
 } from "../packages/sdk/src/index"
+import { type OsvRecord, toEntry } from "./osv"
 
 const EXPORT = "https://osv-vulnerabilities.storage.googleapis.com/npm/all.zip"
 const OUT = "index-out"
@@ -46,33 +45,6 @@ const POPULAR = new Set(
   ),
 )
 
-type OsvEvent = { introduced?: string; fixed?: string; last_affected?: string }
-interface OsvRecord {
-  id: string
-  modified: string
-  published?: string
-  withdrawn?: string
-  affected?: {
-    package?: { ecosystem?: string; name?: string }
-    versions?: string[]
-    ranges?: { type: string; events: OsvEvent[] }[]
-  }[]
-}
-
-const ok = (v: string) => v === "0" || semver.valid(v) !== null
-
-/** OSV events alternate openings and closings; each opening pairs with the closing after it. */
-function toRanges(events: OsvEvent[]): IndexRange[] {
-  const out: IndexRange[] = []
-  for (const e of events) {
-    if (e.introduced !== undefined && ok(e.introduced)) out.push([e.introduced, null, null])
-    const open = out.at(-1)
-    if (open && e.fixed !== undefined && ok(e.fixed)) open[1] = e.fixed
-    if (open && e.last_affected !== undefined && ok(e.last_affected)) open[2] = e.last_affected
-  }
-  return out
-}
-
 async function source(): Promise<Uint8Array> {
   const local = process.argv[2]
   if (local) return readFileSync(local)
@@ -96,15 +68,12 @@ for (const file of Object.keys(files).sort()) {
   for (const a of r.affected ?? []) {
     const name = a.package?.name
     if (a.package?.ecosystem !== "npm" || !name) continue
-    const ranges = (a.ranges ?? []).filter((x) => x.type === "SEMVER").flatMap((x) => toRanges(x.events))
-    const versions = a.versions ?? []
-    const all = ranges.some(([from, fixed, last]) => from === "0" && fixed === null && last === null)
-    if (!all && !ranges.length && !versions.length) continue
-    const entry: IndexEntry = all ? { id: r.id } : { id: r.id, versions, ranges }
+    const entry = toEntry(r, a)
+    if (!entry) continue
     packages[name] = [...(packages[name] ?? []), entry]
     // Specific versions only: the mark of a hijack, rather than a package that was always malware.
-    if (!all && versions.length)
-      recent.push({ id: r.id, package: name, versions, published: r.published ?? r.modified })
+    if (entry.versions?.length)
+      recent.push({ id: r.id, package: name, versions: entry.versions, published: r.published ?? r.modified })
   }
 }
 
